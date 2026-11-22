@@ -7,3 +7,6 @@ dist/
 *.db-shm
 project-tree.txt
 files-dump.txt
+product/
+platform-cloud/
+internal-infra/
