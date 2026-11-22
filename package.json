@@ -1,0 +1,11 @@
+{
+  "name": "softwaree",
+  "private": true,
+  "packageManager": "pnpm@9.12.0",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "cloud:dev": "pnpm --filter @platform/cloud dev",
+    "admin:dev": "pnpm --filter @product/admin dev",
+    "boot": "pnpm -r --parallel dev"
+  }
+}

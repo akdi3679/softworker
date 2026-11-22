@@ -1,0 +1,4 @@
+﻿packages:
+  - "product/apps/*"
+  - "product/packages/*"
+  - "cloud"

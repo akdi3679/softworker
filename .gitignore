@@ -1,0 +1,9 @@
+﻿node_modules/
+target/
+dist/
+.env
+*.db
+*.db-wal
+*.db-shm
+project-tree.txt
+files-dump.txt
