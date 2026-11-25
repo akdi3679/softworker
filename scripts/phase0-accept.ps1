@@ -32,9 +32,16 @@ $nodeVersion = & node --version
 if ($nodeVersion -notmatch '^v(2[2-9]|[3-9][0-9])') { Fail "Node >= 22 required (found $nodeVersion)" }
 Ok "Node $nodeVersion"
 
-$pnpmVersion = & pnpm --version
-if ($pnpmVersion -notmatch '^9\.') { Fail "pnpm 9.x required (found $pnpmVersion)" }
-Ok "pnpm $pnpmVersion"
+$pkgPath = Join-Path $root 'product\package.json'
+if (-not (Test-Path -LiteralPath $pkgPath)) { Fail "product/package.json missing" }
+$pkg = Get-Content -LiteralPath $pkgPath -Raw | ConvertFrom-Json
+if ([string]::IsNullOrWhiteSpace($pkg.packageManager)) { Fail "product/package.json has no packageManager pin" }
+$expected = ($pkg.packageManager -split '@')[-1]
+Push-Location (Join-Path $root 'product')
+$actual = (& pnpm --version).Trim()
+Pop-Location
+if ($actual -ne $expected) { Fail "pnpm $actual does not match packageManager pin $expected" }
+Ok "pnpm $actual (matches pin)"
 
 $rustVersion = & rustc --version
 Ok "$rustVersion"
@@ -46,10 +53,10 @@ Ok "Perl $perlPath"
 $confPath = Join-Path $root 'product\apps\admin\src-tauri\tauri.conf.json'
 if (-not (Test-Path -LiteralPath $confPath)) { Fail "tauri.conf.json missing" }
 $conf = Get-Content -LiteralPath $confPath -Raw | ConvertFrom-Json
-$csp = $conf.app.security.csp
-if ([string]::IsNullOrWhiteSpace($csp)) { Fail "shell CSP is still null" }
-if ($csp -notmatch "script-src 'self'") { Fail "shell CSP script-src is not strict" }
-Ok "shell CSP strict"
+if ([string]::IsNullOrWhiteSpace($conf.app.security.csp)) { Fail "shell CSP is null" }
+if ($conf.app.security.csp -notmatch "script-src 'self'") { Fail "shell CSP script-src is not strict" }
+if (-not $conf.bundle.icon) { Fail "bundle.icon missing - installer bundling would fail" }
+Ok "shell CSP strict + bundle icons declared"
 
 $report = Join-Path $root 'product\spikes\SPIKES.md'
 if (-not (Test-Path -LiteralPath $report)) { Fail "SPIKES.md missing" }
@@ -78,5 +85,6 @@ Ok "Wasmtime spike"
 
 Write-Host ""
 Write-Host "PHASE 0 ENGINEERING: PASS" -ForegroundColor Green
-Write-Host "Procurement gate open: order the code-signing certificate." -ForegroundColor Yellow
+Write-Host "Manual gate: run 'tauri build --no-bundle' and launch the exe (CSP check)." -ForegroundColor Yellow
+Write-Host "Procurement gate: order the code-signing certificate." -ForegroundColor Yellow
 exit 0
