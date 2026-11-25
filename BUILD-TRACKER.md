@@ -44,6 +44,18 @@
 - [x] Commit: "refactor: demolish pre-spec generation; foundation-only shell"
 
 ---
+## PHASE 0 — Boot + spikes
+- [x] Toolchain: Node 24.13.0 · pnpm 9.12.0 · Rust/Cargo 1.98.1
+- [x] Tauri window "FoodLab" opens
+- [x] `health` returns ok + real DB path (R3 — verified on screen)
+- [x] Pin checklist recorded in SPIKES.md
+- [x] Spike 1 CSP — WebView2 inherits parent CSP → **custom-protocol chosen**
+- [x] Spike 2 Radix — dropdown/dialog/tooltip render + position correctly
+- [x] Spike 3 SQLCipher — 4.20.0, export PASS, VACUUM INTO ciphertext (ban retained)
+- [x] Spike 4 Wasmtime — 51.0.0, cold 0.261 ms, warm 5 µs (RSS deferred to 6a)
+- [x] Real CSP in tauri.conf.json  ← confirm you saved the file I sent
+- [x] scripts/phase0-accept.ps1 (PowerShell, no Docker)
+- [!] **Code-signing certificates ORDERED** ← the only real blocker left
 
 ## PHASE 1 — Local identity + project + keys (5–6 days)
 - [ ] Cargo swap: `bundled-sqlcipher`, `uuid` v7, `serde_jcs`, `zeroize`/`secrecy`, `x25519-dalek`, `rusqlite_migration`, `thiserror`; drop `dirs`

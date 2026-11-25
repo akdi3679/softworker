@@ -1,39 +1,82 @@
-$ErrorActionPreference = "Stop"
-Set-Location (Split-Path $PSScriptRoot -Parent)
-function Fail($m){ Write-Host "FAIL: $m" -ForegroundColor Red; exit 1 }
-function Ok($m){ Write-Host "PASS: $m" -ForegroundColor Green }
+﻿# scripts/phase0-accept.ps1 - Phase 0 acceptance (no Docker)
+$ErrorActionPreference = 'Continue'
 
-$n = node --version;  if ($n -notmatch '^v(2[2-9]|[3-9]\d)') { Fail "node>=22 ($n)" }; Ok "node $n"
-$p = pnpm --version;  if ($p -notmatch '^9\.') { Fail "pnpm 9 ($p)" }; Ok "pnpm $p"
-Ok (rustc --version)
+function Fail {
+    param([string]$Message)
+    Write-Host "FAIL: $Message" -ForegroundColor Red
+    exit 1
+}
+function Ok {
+    param([string]$Message)
+    Write-Host "PASS: $Message" -ForegroundColor Green
+}
+function Require-Tool {
+    param([string]$Name)
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if ($null -eq $cmd) { Fail "$Name not found on PATH" }
+    return $cmd.Source
+}
 
-$perl = (Get-Command perl -ErrorAction SilentlyContinue).Source
-if (-not $perl -or $perl -like "*Git*") { Fail "Strawberry Perl must precede Git in PATH (got: $perl)" }
-Ok "perl $perl"
+if (-not $PSScriptRoot) { Fail "Run as a file, not pasted into the console." }
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location -LiteralPath $root
+Write-Host "Root: $root"
+Write-Host ""
 
-cargo check --manifest-path product/apps/admin/src-tauri/Cargo.toml
-if ($LASTEXITCODE) { Fail "cargo check" }; Ok "cargo check"
+Require-Tool 'node'  | Out-Null
+Require-Tool 'pnpm'  | Out-Null
+Require-Tool 'rustc' | Out-Null
+Require-Tool 'cargo' | Out-Null
 
-pnpm -C product --filter @product/admin build
-if ($LASTEXITCODE) { Fail "frontend build" }; Ok "frontend build"
+$nodeVersion = & node --version
+if ($nodeVersion -notmatch '^v(2[2-9]|[3-9][0-9])') { Fail "Node >= 22 required (found $nodeVersion)" }
+Ok "Node $nodeVersion"
 
-cargo run --manifest-path product/spikes/sqlcipher-spike/Cargo.toml
-if ($LASTEXITCODE) { Fail "sqlcipher spike" }; Ok "sqlcipher spike"
+$pnpmVersion = & pnpm --version
+if ($pnpmVersion -notmatch '^9\.') { Fail "pnpm 9.x required (found $pnpmVersion)" }
+Ok "pnpm $pnpmVersion"
 
-cargo run --release --manifest-path product/spikes/wasmtime-spike/Cargo.toml
-if ($LASTEXITCODE) { Fail "wasmtime spike" }; Ok "wasmtime spike"
+$rustVersion = & rustc --version
+Ok "$rustVersion"
 
-$conf = Get-Content product/apps/admin/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
-if (-not $conf.app.security.csp) { Fail "shell CSP is null" }
-if ($conf.app.security.csp -notmatch "script-src 'self'") { Fail "shell CSP script-src not strict" }
+$perlPath = Require-Tool 'perl'
+if ($perlPath -match 'Git') { Fail "Git MSYS Perl is first in PATH; Strawberry must precede it ($perlPath)" }
+Ok "Perl $perlPath"
+
+$confPath = Join-Path $root 'product\apps\admin\src-tauri\tauri.conf.json'
+if (-not (Test-Path -LiteralPath $confPath)) { Fail "tauri.conf.json missing" }
+$conf = Get-Content -LiteralPath $confPath -Raw | ConvertFrom-Json
+$csp = $conf.app.security.csp
+if ([string]::IsNullOrWhiteSpace($csp)) { Fail "shell CSP is still null" }
+if ($csp -notmatch "script-src 'self'") { Fail "shell CSP script-src is not strict" }
 Ok "shell CSP strict"
 
-$rep = "product/spikes/SPIKES.md"
-if (-not (Test-Path $rep)) { Fail "SPIKES.md missing" }
-if (Select-String -Path $rep -Pattern "PENDING" -Quiet) { Fail "SPIKES.md has PENDING fields" }
-if (-not (Select-String -Path $rep -Pattern "custom-protocol" -Quiet)) { Fail "CSP delivery decision not recorded" }
-Ok "spike report complete + decision recorded"
+$report = Join-Path $root 'product\spikes\SPIKES.md'
+if (-not (Test-Path -LiteralPath $report)) { Fail "SPIKES.md missing" }
+if (Select-String -LiteralPath $report -Pattern 'PENDING' -Quiet) { Fail "SPIKES.md still has PENDING fields" }
+if (-not (Select-String -LiteralPath $report -Pattern 'custom-protocol' -Quiet)) { Fail "CSP delivery decision not recorded" }
+Ok "spike report complete, decision recorded"
+
+$manifest = Join-Path $root 'product\apps\admin\src-tauri\Cargo.toml'
+& cargo check --manifest-path $manifest
+if ($LASTEXITCODE -ne 0) { Fail "cargo check" }
+Ok "cargo check"
+
+& pnpm -C product --filter '@product/admin' build
+if ($LASTEXITCODE -ne 0) { Fail "frontend build" }
+Ok "frontend build"
+
+$sqlcipher = Join-Path $root 'product\spikes\sqlcipher-spike\Cargo.toml'
+& cargo run --manifest-path $sqlcipher
+if ($LASTEXITCODE -ne 0) { Fail "SQLCipher spike" }
+Ok "SQLCipher spike"
+
+$wasmtime = Join-Path $root 'product\spikes\wasmtime-spike\Cargo.toml'
+& cargo run --release --manifest-path $wasmtime
+if ($LASTEXITCODE -ne 0) { Fail "Wasmtime spike" }
+Ok "Wasmtime spike"
 
 Write-Host ""
 Write-Host "PHASE 0 ENGINEERING: PASS" -ForegroundColor Green
-Write-Host "Procurement gate: code-signing certificates must be ordered (weeks of lead time)." -ForegroundColor Yellow
+Write-Host "Procurement gate open: order the code-signing certificate." -ForegroundColor Yellow
+exit 0
