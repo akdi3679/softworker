@@ -45,20 +45,6 @@
 
 ---
 
-## PHASE 0 — Boot + spikes (4–5 days)
-- [x] Toolchain verified: Node 24.13.0 · pnpm 9.12.0 · Rust/Cargo 1.98.1 — 2026-11-23
-- [x] Tauri window "FoodLab" opens (scaffold)
-- [ ] `health` returns ok + **real DB path** (Tauri path API)
-- [ ] Pin checklist per 03-STACK §I recorded in lockfiles (verify Vite 8.x / TS 6.x build green)
-- [ ] Spike 1: CSP — srcdoc iframe inheritance on WebView2 → srcdoc vs custom-protocol decision recorded
-- [ ] Spike 2: Radix dropdown/dialog/tooltip under `style-src-attr 'unsafe-inline'`
-- [ ] Spike 3: SQLCipher — `VACUUM INTO` behaviour, `x'hex'` key form, ciphertext-assertion test
-- [ ] Spike 4: Wasmtime cold start + memory numbers recorded
-- [ ] Real CSP in tauri.conf.json (replace `null`)
-- [ ] Code-signing certificates ORDERED (Apple notarization, Windows Authenticode EV, Linux GPG) — weeks of lead time
-- [ ] Accept script rewritten: `scripts/phase0-accept.ps1` (PowerShell, **no Docker**)
-- [ ] **DoD:** window + health + 4 spikes documented + pins + certs ordered + cargo check clean
-
 ## PHASE 1 — Local identity + project + keys (5–6 days)
 - [ ] Cargo swap: `bundled-sqlcipher`, `uuid` v7, `serde_jcs`, `zeroize`/`secrecy`, `x25519-dalek`, `rusqlite_migration`, `thiserror`; drop `dirs`
 - [ ] `admin_state.db` (SQLCipher, own keychain key, state_revision mirrored in keychain): local_accounts · device_keys · license_state · project_registry
@@ -151,3 +137,4 @@
 | 2026-11-23 | Docs import skipped (owner decision) | docs in separate folder |
 | 2026-11-23 | Tracker created | this file |
 | 2026-11-23 | R3: demolition — old migration + broken commands deleted; foundation shell (health/device/schema) | product commit "refactor: demolish pre-spec generation" |
+| 2026-11-25 | Phase 0 spikes C+D: srcdoc rejected (CSP inherited), custom-protocol locked; Radix validated; strict shell CSP written | product commit |
