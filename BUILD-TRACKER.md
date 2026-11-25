@@ -9,10 +9,9 @@
 4. Commit it with the work: `git add BUILD-TRACKER.md; git commit -m "tracker: <step>"`.
 
 ## CURRENT STATUS
-- **Phase:** Refactor → R3 (demolition) is next
-- **Last done:** R2 three-repo split + product repo cleaned (47 files)
-- **Blockers:** none hard · food-analyse location unknown (needed before Phase 3/5)
-- **Next action:** R3 demolition, then Phase 0 spikes
+- **Phase:** Phase 0 (spikes + pins + certs)
+- **Last done:** R3 demolition — foundation-only shell, cargo check + build green
+- **Next action:** Phase 0 spike kit + phase0-accept.ps1
 
 ## OPEN DECISIONS
 | ID | Question | Needed before | Status |
@@ -38,11 +37,11 @@
 - [x] product repo re-init clean: **47 files**, no node_modules/target/dist/gen — 2026-11-23
 - [x] pnpm -C product install green (3 workspace projects)
 ### R3 — Demolition (delete the broken pre-spec generation)
-- [ ] Delete `src-tauri/migrations/001_initial.sql` (17-table generation)
-- [ ] Strip `lib.rs` to foundation only: `health` (+ real path), `get_device_identity`, `verify_schema`; remove signup/login/create_*/append_*/list_*/verify_audit_chain (all broken vs schema)
-- [ ] Replace App.tsx with minimal Foundation screen (health · device key · table list); old harness preserved in root archive commit
-- [ ] `cargo check` clean · `pnpm -C product build` green · window opens
-- [ ] Commit: "refactor: demolish pre-spec generation; foundation-only shell"
+- [x] Delete `src-tauri/migrations/001_initial.sql` (17-table generation)
+- [x] Strip `lib.rs` to foundation only: `health` (+ real path), `get_device_identity`, `verify_schema`; remove signup/login/create_*/append_*/list_*/verify_audit_chain (all broken vs schema)
+- [x] Replace App.tsx with minimal Foundation screen (health · device key · table list); old harness preserved in root archive commit
+- [x] `cargo check` clean · `pnpm -C product build` green · window opens
+- [x] Commit: "refactor: demolish pre-spec generation; foundation-only shell"
 
 ---
 
@@ -151,3 +150,4 @@
 | 2026-11-23 | R2 fix: product re-init clean | 47 files tracked, junk-free |
 | 2026-11-23 | Docs import skipped (owner decision) | docs in separate folder |
 | 2026-11-23 | Tracker created | this file |
+| 2026-11-23 | R3: demolition — old migration + broken commands deleted; foundation shell (health/device/schema) | product commit "refactor: demolish pre-spec generation" |
