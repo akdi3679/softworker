@@ -1,0 +1,630 @@
+﻿
+===== platform-cloud\src\packages\modules\signer.ts =====
+import { createHash, createSign } from "node:crypto";
+
+// Stub signing key (in production, this would be an HSM or secure key store)
+const STUB_PRIVATE_KEY = `-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIBb+K5Xr9QZnZ8xKjH9vF3mL5pN8qR2sT7uV4wX6yZ1a
+-----END PRIVATE KEY-----`;
+
+export interface ManifestSignature {
+  algorithm: "Ed25519";
+  signature: string; // base64
+  signedAt: string;
+  signerId: string;
+}
+
+/**
+ * Sign a module manifest (Lock 13: separate process)
+ * In v1, this is a stub. In Phase 7, this will be a real HSM-backed signer.
+ */
+export async function signManifest(manifest: any): Promise<ManifestSignature> {
+  // Create a deterministic hash of the manifest
+  const manifestJson = JSON.stringify(manifest, Object.keys(manifest).sort());
+  const hash = createHash("sha256").update(manifestJson).digest("hex");
+
+  // Stub signature (in production, use real Ed25519 signing with HSM)
+  const signature = Buffer.from(`stub-signature-${hash.slice(0, 16)}`).toString("base64");
+
+  return {
+    algorithm: "Ed25519",
+    signature,
+    signedAt: new Date().toISOString(),
+    signerId: "module-signer-stub-v1",
+  };
+}
+
+/**
+ * Verify a manifest signature (for client-side validation)
+ */
+export async function verifyManifestSignature(manifest: any, signature: ManifestSignature): Promise<boolean> {
+  // Stub verification (in production, verify with real Ed25519 public key)
+  const manifestJson = JSON.stringify(manifest, Object.keys(manifest).sort());
+  const hash = createHash("sha256").update(manifestJson).digest("hex");
+  const expectedSignature = Buffer.from(`stub-signature-${hash.slice(0, 16)}`).toString("base64");
+  
+  return signature.signature === expectedSignature;
+}
+
+
+===== platform-cloud\src\packages\modules\index.ts =====
+import { Hono } from "hono";
+import { eq, and, desc } from "drizzle-orm";
+import { db } from "../../db/index.js";
+import { modules, moduleVersions } from "./schema.js";
+
+export const modulesRouter = new Hono();
+
+// GET /v1/modules - List available active modules
+modulesRouter.get("/modules", async (c) => {
+  const rows = await db.select().from(modules).where(eq(modules.state, "active"));
+  return c.json(rows.map(m => ({ 
+    module_id: m.moduleId, 
+    name: m.name, 
+    description: m.description 
+  })));
+});
+
+// GET /v1/modules/:id/versions - List active versions for a module
+modulesRouter.get("/modules/:id/versions", async (c) => {
+  const moduleId = c.req.param("id");
+  const rows = await db.select().from(moduleVersions)
+    .where(and(eq(moduleVersions.moduleId, moduleId), eq(moduleVersions.state, "active")))
+    .orderBy(desc(moduleVersions.version));
+  
+  return c.json(rows.map(v => ({ 
+    version: v.version, 
+    api_version: v.apiVersion, 
+    published_at: v.publishedAt.toISOString() 
+  })));
+});
+
+// GET /v1/modules/:id/versions/:version/manifest - Get the signed manifest
+modulesRouter.get("/modules/:id/versions/:version/manifest", async (c) => {
+  const moduleId = c.req.param("id");
+  const version = c.req.param("version");
+  
+  const [v] = await db.select().from(moduleVersions)
+    .where(and(
+      eq(moduleVersions.moduleId, moduleId), 
+      eq(moduleVersions.version, version), 
+      eq(moduleVersions.state, "active")
+    ))
+    .limit(1);
+    
+  if (!v) return c.json({ error: "NotFoundError", detail: "module version not found" }, 404);
+  
+  return c.json(v.manifest);
+});
+
+// GET /v1/modules/:id/versions/:version/package - Download the encrypted bundle
+// Note: The bundle is encrypted to the specific device's X25519 key (ADR-007), 
+// so serving it publicly is safe; the device cannot decrypt it without its key.
+modulesRouter.get("/modules/:id/versions/:version/package", async (c) => {
+  const moduleId = c.req.param("id");
+  const version = c.req.param("version");
+  
+  const [v] = await db.select().from(moduleVersions)
+    .where(and(
+      eq(moduleVersions.moduleId, moduleId), 
+      eq(moduleVersions.version, version), 
+      eq(moduleVersions.state, "active")
+    ))
+    .limit(1);
+    
+  if (!v) return c.json({ error: "NotFoundError", detail: "module version not found" }, 404);
+  
+  // Phase 7 will serve the actual MinIO blob. For v1, we return the metadata.
+  return c.json({
+    module_id: moduleId,
+    version: v.version,
+    package_blob_id: v.packageBlobId || "stub-blob-id-v1",
+    message: "Package download endpoint (MinIO integration in Phase 7)"
+  });
+});
+
+// POST /v1/modules/:id/versions/:version/sign — Sign a manifest (Lock 13)
+import { signManifest } from "./signer.js";
+
+modulesRouter.post("/modules/:id/versions/:version/sign", async (c) => {
+  const moduleId = c.req.param("id");
+  const version = c.req.param("version");
+  
+  const [v] = await db.select().from(moduleVersions)
+    .where(and(
+      eq(moduleVersions.moduleId, moduleId), 
+      eq(moduleVersions.version, version), 
+      eq(moduleVersions.state, "active")
+    ))
+    .limit(1);
+    
+  if (!v) return c.json({ error: "NotFoundError", detail: "module version not found" }, 404);
+  
+  // Sign the manifest
+  const signature = await signManifest(v.manifest);
+  
+  // Update the manifest with signature metadata
+  const signedManifest = {
+    ...v.manifest,
+    signature: {
+      algorithm: signature.algorithm,
+      signature: signature.signature,
+      signed_at: signature.signedAt,
+      signer_id: signature.signerId,
+    },
+  };
+  
+  await db.update(moduleVersions)
+    .set({ manifest: signedManifest })
+    .where(eq(moduleVersions.id, v.id));
+  
+  return c.json({
+    module_id: moduleId,
+    version: v.version,
+    signature: signature,
+    message: "Manifest signed successfully (stub signer)",
+  });
+});
+
+
+===== platform-cloud\tests\module-signer.test.ts =====
+import { describe, expect, it, afterAll } from "vitest";
+import { createApp } from "../src/app.js";
+import { db, pool } from "../src/db/index.js";
+import { modules, moduleVersions } from "../src/packages/modules/schema.js";
+import { eq } from "drizzle-orm";
+import { randomUUID } from "crypto";
+
+const app = await createApp();
+
+afterAll(async () => { await pool.end(); });
+
+describe("Module Signer (Lock 13)", () => {
+  let testModuleId: string;
+  let testVersion: string;
+
+  it("should sign a module manifest", async () => {
+    testModuleId = `test-module-${randomUUID()}`;
+    testVersion = "1.0.0";
+    
+    await db.insert(modules).values({
+      moduleId: testModuleId,
+      name: "Test Module",
+      description: "Test module for signing",
+      state: "active",
+    });
+
+    await db.insert(moduleVersions).values({
+      id: randomUUID(),
+      moduleId: testModuleId,
+      version: testVersion,
+      apiVersion: 1,
+      manifest: { module: { module_id: testModuleId }, binding: {} },
+      packageBlobId: "blob-test",
+      state: "active",
+    });
+
+    const res = await app.request(`/v1/modules/${testModuleId}/versions/${testVersion}/sign`, {
+      method: "POST",
+    });
+
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.signature).toBeDefined();
+    expect(data.signature.algorithm).toBe("Ed25519");
+    expect(data.signature.signature).toBeDefined();
+    expect(data.signature.signedAt).toBeDefined();
+    expect(data.signature.signerId).toBe("module-signer-stub-v1");
+  }, 30000);
+
+  it("should return 404 for non-existent module version", async () => {
+    const res = await app.request(`/v1/modules/non-existent/versions/9.9.9/sign`, {
+      method: "POST",
+    });
+    expect(res.status).toBe(404);
+  }, 30000);
+});
+
+
+===== platform-cloud\src\packages\projects\index.ts =====
+import { Hono } from "hono";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { eq, and } from "drizzle-orm";
+import { db } from "../../db/index.js";
+import { requireAccount } from "../auth/index.js";
+import { generateEscrowKeypair } from "../../kms/index.js";
+import { projects } from "./schema.js";
+import { enqueueJob } from "../jobs/worker.js";
+
+export const projectsRouter = new Hono();
+
+const CreateProject = z.object({
+  name: z.string().min(1).max(200),
+  business_type: z.enum(["food_lab", "medical_reception", "other"]),
+  admin_contact: z.string().email(),
+});
+
+// POST /v1/projects
+projectsRouter.post("/projects", requireAccount, async (c) => {
+  const accountId = c.get("accountId") as string;
+  const parsed = CreateProject.safeParse(await c.req.json().catch(() => null));
+
+  if (!parsed.success) {
+    return c.json({ error: "ValidationError", detail: parsed.error.issues }, 400);
+  }
+
+  const projectId = randomUUID();
+  const escrow = await generateEscrowKeypair();
+
+  await db.insert(projects).values({
+    projectId,
+    accountId,
+    name: parsed.data.name,
+    businessType: parsed.data.business_type,
+    adminContact: parsed.data.admin_contact,
+    escrowKeyId: escrow.keyId,
+    escrowAlgorithm: escrow.algorithm,
+    escrowPublicKey: escrow.publicKeyHex,
+    custodyMode: "assisted",
+  });
+
+  // Enqueue async app registration task (never blocks the HTTP response)
+  await enqueueJob("app_registration", { projectId, accountId });
+
+  return c.json(
+    {
+      project_id: projectId,
+      escrow_public_key: escrow.publicKeyHex,
+      escrow_algorithm: escrow.algorithm,
+      custody_mode: "assisted",
+      registration_status: "pending",
+    },
+    201,
+  );
+});
+
+// GET /v1/projects
+projectsRouter.get("/projects", requireAccount, async (c) => {
+  const accountId = c.get("accountId") as string;
+  const rows = await db.select().from(projects).where(eq(projects.accountId, accountId));
+  return c.json(
+    rows.map((p) => ({
+      project_id: p.projectId,
+      name: p.name,
+      business_type: p.businessType,
+      state: p.licenseState,
+    })),
+  );
+});
+
+// GET /v1/projects/:id/escrow-public-key
+projectsRouter.get("/projects/:id/escrow-public-key", requireAccount, async (c) => {
+  const accountId = c.get("accountId") as string;
+  const [p] = await db
+    .select()
+    .from(projects)
+    .where(eq(projects.projectId, c.req.param("id")))
+    .limit(1);
+
+  if (!p || p.accountId !== accountId) {
+    return c.json({ error: "NotFoundError" }, 404);
+  }
+
+  return c.json({
+    escrow_public_key: p.escrowPublicKey,
+    escrow_algorithm: p.escrowAlgorithm,
+    custody_mode: p.custodyMode,
+  });
+});
+
+// POST /v1/projects/:id/activate
+projectsRouter.post("/projects/:id/activate", requireAccount, async (c) => {
+  const accountId = c.get("accountId") as string;
+  const projectId = c.req.param("id");
+
+  const project = await findOwnedProject(accountId, projectId);
+  if (!project) {
+    return c.json({ error: "NotFoundError", detail: "project not found" }, 404);
+  }
+
+  const { subscriptions } = await import("../billing/schema.js");
+  const { eq, and } = await import("drizzle-orm");
+
+  const [subscription] = await db.select().from(subscriptions)
+    .where(and(
+      eq(subscriptions.projectId, projectId),
+      eq(subscriptions.state, "active")
+    ))
+    .limit(1);
+
+  if (!subscription) {
+    return c.json({ 
+      error: "ConflictError", 
+      detail: "no active subscription — complete billing checkout first" 
+    }, 409);
+  }
+
+  await db.update(projects)
+    .set({ licenseState: "active", updatedAt: new Date() })
+    .where(eq(projects.projectId, projectId));
+
+  const licenseId = crypto.randomUUID();
+  const licensePayload = {
+    license_id: licenseId,
+    project_id: projectId,
+    plan_id: subscription.planId,
+    issued_at: new Date().toISOString(),
+    valid_until: subscription.currentPeriodEnd?.toISOString() ?? null,
+    signature: "stub-signature-v1-will-be-replaced-by-module-signer",
+  };
+
+  return c.json({
+    activated: true,
+    license: licensePayload,
+  });
+});
+
+// Public API for other packages (ADR-001 lock 8)
+export async function findOwnedProject(accountId: string, projectId: string) {
+  const [p] = await db.select().from(projects)
+    .where(and(eq(projects.projectId, projectId), eq(projects.accountId, accountId)))
+    .limit(1);
+  return p;
+}
+
+
+===== platform-cloud\src\kms\index.ts =====
+import { createCipheriv, randomBytes, randomUUID, generateKeyPairSync } from "node:crypto";
+import { db } from "../db/index.js";
+import { kmsKeys } from "./schema.js";
+import { env } from "../env.js";
+
+export interface EscrowKeypair {
+  keyId: string;
+  algorithm: "x25519";
+  publicKeyHex: string;
+}
+
+function masterKey(): Buffer {
+  return Buffer.from(env.CLOUD_MASTER_KEY, "hex");
+}
+
+function seal(plain: Buffer): string {
+  const iv = randomBytes(12);
+  const c = createCipheriv("aes-256-gcm", masterKey(), iv);
+  const ct = Buffer.concat([c.update(plain), c.final()]);
+  const tag = c.getAuthTag();
+  return Buffer.concat([iv, tag, ct]).toString("base64");
+}
+
+export async function generateEscrowKeypair(): Promise<EscrowKeypair> {
+  const { publicKey, privateKey } = generateKeyPairSync("x25519");
+  const pubRaw = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+  const privRaw = privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32);
+
+  const keyId = randomUUID();
+  await db.insert(kmsKeys).values({
+    keyId,
+    algorithm: "x25519",
+    wrappedPrivateKey: seal(privRaw),
+  });
+  
+  return { keyId, algorithm: "x25519", publicKeyHex: pubRaw.toString("hex") };
+}
+
+
+===== platform-cloud\src\index.ts =====
+import { serve } from '@hono/node-server';
+import { createApp } from './app.js';
+import { db } from './db/index.js';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+async function main() {
+  try {
+    console.log('🔄 Running database migrations...');
+    // Le dossier 'drizzle' contient les fichiers .sql générés par drizzle-kit generate
+    await migrate(db, { migrationsFolder: path.join(__dirname, '..', 'drizzle') });
+    console.log('✅ Migrations completed successfully.');
+  } catch (error) {
+    console.error('❌ Migration failed:', error);
+    process.exit(1);
+  }
+
+  const app = await createApp();
+  const port = parseInt(process.env.PORT || '8787', 10);
+  
+  console.log(`🚀 platform-cloud listening on http://localhost:${port}`);
+  serve({ fetch: app.fetch, port });
+}
+
+main();
+
+
+===== platform-cloud\src\ops-app.ts =====
+import { Hono } from "hono";
+import { opsRouter } from "./packages/ops/index.js";
+import { seedStaffIfEmpty } from "./packages/ops/index.js";
+
+export async function createOpsApp() {
+  await seedStaffIfEmpty();
+  const app = new Hono();
+  app.route("/ops", opsRouter);
+  return app;
+}
+
+===== platform-cloud\src\packages\discovery\schema.ts =====
+import { pgSchema } from "drizzle-orm/pg-core";
+/**
+ * ADR-020. v1-foodlab: EMPTY SKELETON (DEVIATIONS Â§8).
+ * The schema namespace and package boundary exist so lock 8/13 hold.
+ * Zero tables, zero routes, zero rows in this milestone.
+ */
+export const discoverySchema = pgSchema("discovery");
+
+===== platform-cloud\src\audit\chain.ts =====
+import { createHash } from "node:crypto";
+import canonicalize from "canonicalize";
+import { desc } from "drizzle-orm";
+import { auditEntries } from "./schema.js";
+
+export const AUDIT_TAG = "platform.audit.v1";
+export const GENESIS_PREV_HASH = "0".repeat(64);
+
+/** The hashed pre-image: exactly eight fields, no audit_seq, no hash. */
+export type AuditEntry = {
+  event_sequence: number | null;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  actor_id: string;
+  payload: string;
+  prev_hash: string;
+  created_at: string;
+};
+
+export type AuditDraft = Omit<AuditEntry, "prev_hash" | "payload"> & {
+  payload: unknown;
+};
+
+export function nowZ(): string {
+  return new Date().toISOString();
+}
+
+export function computeHash(entry: AuditEntry): string {
+  if (!/^[0-9a-f]{64}$/.test(entry.prev_hash)) {
+    throw new Error("prev_hash must be lowercase 64-character hex");
+  }
+  const jcs = canonicalize(entry);
+  if (jcs === undefined) throw new Error("canonicalize failed");
+  return createHash("sha256")
+    .update(AUDIT_TAG)
+    .update(entry.prev_hash)
+    .update(jcs)
+    .digest("hex");
+}
+
+/** Append inside the caller's transaction. Returns the new hash. */
+export async function appendAudit(tx: any, draft: AuditDraft): Promise<string> {
+  const rows = await tx
+    .select({ hash: auditEntries.hash })
+    .from(auditEntries)
+    .orderBy(desc(auditEntries.auditSeq))
+    .limit(1);
+  const prevHash: string = rows[0]?.hash ?? GENESIS_PREV_HASH;
+
+  const payload = canonicalize(draft.payload);
+  if (payload === undefined) throw new Error("canonicalize failed");
+
+  const entry: AuditEntry = {
+    event_sequence: draft.event_sequence,
+    entity_type: draft.entity_type,
+    entity_id: draft.entity_id,
+    action: draft.action,
+    actor_id: draft.actor_id,
+    payload,
+    prev_hash: prevHash,
+    created_at: draft.created_at,
+  };
+  const hash = computeHash(entry);
+
+  await tx.insert(auditEntries).values({
+    eventSequence: entry.event_sequence,
+    entityType: entry.entity_type,
+    entityId: entry.entity_id,
+    action: entry.action,
+    actorId: entry.actor_id,
+    payload: entry.payload,
+    prevHash: entry.prev_hash,
+    hash,
+    createdAt: entry.created_at,
+  });
+  return hash;
+}
+
+
+===== platform-cloud\src\packages\audit\chain.ts =====
+import { createHash } from "node:crypto";
+import canonicalize from "canonicalize";
+import { desc } from "drizzle-orm";
+import { auditEntries } from "./schema.js";
+
+export const AUDIT_TAG = "platform.audit.v1";
+export const GENESIS_PREV_HASH = "0".repeat(64);
+
+/** The hashed pre-image: exactly eight fields, no audit_seq, no hash. */
+export type AuditEntry = {
+  event_sequence: number | null;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  actor_id: string;
+  payload: string;
+  prev_hash: string;
+  created_at: string;
+};
+
+export type AuditDraft = Omit<AuditEntry, "prev_hash" | "payload"> & {
+  payload: unknown;
+};
+
+export function nowZ(): string {
+  return new Date().toISOString();
+}
+
+export function computeHash(entry: AuditEntry): string {
+  if (!/^[0-9a-f]{64}$/.test(entry.prev_hash)) {
+    throw new Error("prev_hash must be lowercase 64-character hex");
+  }
+  const jcs = canonicalize(entry);
+  if (jcs === undefined) throw new Error("canonicalize failed");
+  return createHash("sha256")
+    .update(AUDIT_TAG)
+    .update(entry.prev_hash)
+    .update(jcs)
+    .digest("hex");
+}
+
+/** Append inside the caller's transaction. Returns the new hash. */
+export async function appendAudit(tx: any, draft: AuditDraft): Promise<string> {
+  const rows = await tx
+    .select({ hash: auditEntries.hash })
+    .from(auditEntries)
+    .orderBy(desc(auditEntries.auditSeq))
+    .limit(1);
+  const prevHash: string = rows[0]?.hash ?? GENESIS_PREV_HASH;
+
+  const payload = canonicalize(draft.payload);
+  if (payload === undefined) throw new Error("canonicalize failed");
+
+  const entry: AuditEntry = {
+    event_sequence: draft.event_sequence,
+    entity_type: draft.entity_type,
+    entity_id: draft.entity_id,
+    action: draft.action,
+    actor_id: draft.actor_id,
+    payload,
+    prev_hash: prevHash,
+    created_at: draft.created_at,
+  };
+  const hash = computeHash(entry);
+
+  await tx.insert(auditEntries).values({
+    eventSequence: entry.event_sequence,
+    entityType: entry.entity_type,
+    entityId: entry.entity_id,
+    action: entry.action,
+    actorId: entry.actor_id,
+    payload: entry.payload,
+    prevHash: entry.prev_hash,
+    hash,
+    createdAt: entry.created_at,
+  });
+  return hash;
+}
+

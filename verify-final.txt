@@ -1,0 +1,834 @@
+﻿
+===== platform-cloud\vitest.config.ts =====
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    include: ["tests/**/*.test.ts"],
+    environment: "node",
+    testTimeout: 120000,
+    hookTimeout: 120000,
+    globalTeardown: ["./tests/teardown.ts"],
+  },
+});
+
+
+===== platform-cloud\src\db\index.ts =====
+import { drizzle } from "drizzle-orm/node-postgres";
+import pg from "pg";
+import { env } from "../env.js";
+import * as authSchema from "../packages/auth/schema.js";
+import * as projectsSchema from "../packages/projects/schema.js";
+
+export const pool = new pg.Pool({ connectionString: env.DATABASE_URL });
+export const db = drizzle(pool, { 
+  schema: { ...authSchema, ...projectsSchema } 
+});
+
+===== platform-cloud\src\packages\auth\schema.ts =====
+import { pgSchema, text, timestamp, boolean } from "drizzle-orm/pg-core";
+
+export const authSchema = pgSchema("app_auth");
+
+export const accounts = authSchema.table("accounts", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+  mfaEnrolled: boolean("mfa_enrolled").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const accountContacts = authSchema.table("account_contacts", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  kind: text("kind").notNull(),
+  value: text("value").notNull(),
+  isSignup: boolean("is_signup").notNull().default(false),
+  verifiedAt: timestamp("verified_at", { withTimezone: true }),
+  pendingChangeAt: timestamp("pending_change_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const sessions = authSchema.table("sessions", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  deviceId: text("device_id").notNull(),
+  token: text("token").notNull(),
+  refreshToken: text("refresh_token"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const totpSecrets = authSchema.table("totp_secrets", {
+  accountId: text("account_id").primaryKey(),
+  secret: text("secret").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const devices = authSchema.table("devices", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  signingPubkey: text("signing_pubkey").notNull(),
+  encryptionPubkey: text("encryption_pubkey").notNull(),
+  status: text("status").notNull().default("active"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const deviceChallenges = authSchema.table("device_challenges", {
+  id: text("id").primaryKey(),
+  deviceId: text("device_id").notNull(),
+  nonce: text("nonce").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+
+
+===== platform-cloud\src\packages\auth\jwt.ts =====
+import { SignJWT, jwtVerify } from 'jose';
+
+const SECRET = new TextEncoder().encode(process.env.SESSION_SECRET || 'your-super-secret-key-min-32-chars');
+
+export async function signSessionJWT(payload: { staffId: string; role: string; sessionId: string }) {
+  return new SignJWT(payload)
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuedAt()
+    .setExpirationTime('15m')
+    .sign(SECRET);
+}
+
+export async function verifySessionJWT(token: string) {
+  try {
+    const { payload } = await jwtVerify(token, SECRET);
+    return payload;
+  } catch (error) {
+    return null;
+  }
+}
+
+
+===== platform-cloud\src\packages\projects\schema.ts =====
+import { pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+
+export const projects = pgTable("projects", {
+  projectId: text("project_id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  name: text("name").notNull(),
+  businessType: text("business_type").notNull(),
+  adminContact: text("admin_contact").notNull(),
+  escrowKeyId: text("escrow_key_id").notNull(),
+  escrowAlgorithm: text("escrow_algorithm").notNull(),
+  escrowPublicKey: text("escrow_public_key").notNull(),
+  custodyMode: text("custody_mode").notNull().default("assisted"),
+  licenseState: text("license_state").notNull().default("trial"),
+  licenseExpiresAt: timestamp("license_expires_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const projectDevices = pgTable(
+  "project_devices",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.projectId, { onDelete: "cascade" }),
+    deviceId: text("device_id").notNull(),
+    registeredAt: timestamp("registered_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    uniq: uniqueIndex("project_devices_project_device_unique").on(t.projectId, t.deviceId),
+  }),
+);
+
+
+===== platform-cloud\src\packages\billing\schema.ts =====
+import { pgSchema, text, timestamp, jsonb, integer } from "drizzle-orm/pg-core";
+
+export const billingSchema = pgSchema("billing");
+
+export const plans = billingSchema.table("plans", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  version: integer("version").notNull().default(1),
+  state: text("state").notNull().default("active"),
+  offeredInMilestone: jsonb("offered_in_milestone").notNull().$type<string[]>().default([]),
+  limits: jsonb("limits").notNull(),
+  moduleEntitlements: jsonb("module_entitlements").notNull().$type<string[]>().default([]),
+  price: jsonb("price").notNull(),
+  licenceShape: text("licence_shape").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const subscriptions = billingSchema.table("subscriptions", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull(),
+  planId: text("plan_id").notNull(),
+  state: text("state").notNull().default("trial"), // trial | active | past_due | canceled
+  trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
+  currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
+  providerSubscriptionId: text("provider_subscription_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+
+===== platform-cloud\src\packages\backups\schema.ts =====
+import { pgSchema, text, timestamp, integer } from "drizzle-orm/pg-core";
+
+export const backupsSchema = pgSchema("backups");
+
+export const backups = backupsSchema.table("backups", {
+  backupId: text("backup_id").primaryKey(),
+  projectId: text("project_id").notNull(),
+  blobId: text("blob_id").notNull(), // References the BlobStore (local folder in v1, MinIO in Phase 7)
+  sizeBytes: integer("size_bytes").notNull(),
+  wrappedBackupKey: text("wrapped_backup_key").notNull(), // base64, wrapped to Escrow public key
+  status: text("status").notNull().default("available"), // 'available' | 'expired'
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+
+===== platform-cloud\src\packages\modules\schema.ts =====
+import { pgSchema, text, integer, jsonb, timestamp } from "drizzle-orm/pg-core";
+
+export const modulesSchema = pgSchema("modules");
+
+export const modules = modulesSchema.table("modules", {
+  moduleId: text("module_id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  state: text("state").notNull().default("active"), // active | retired
+});
+
+export const moduleVersions = modulesSchema.table("module_versions", {
+  id: text("id").primaryKey(),
+  moduleId: text("module_id").notNull().references(() => modules.moduleId, { onDelete: "cascade" }),
+  version: text("version").notNull(),
+  apiVersion: integer("api_version").notNull(),
+  manifest: jsonb("manifest").notNull(),
+  packageBlobId: text("package_blob_id"), // MinIO blob ID (Phase 7)
+  state: text("state").notNull().default("active"),
+  publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+
+===== platform-cloud\src\packages\ops\schema.ts =====
+import { pgSchema, text, timestamp, boolean } from "drizzle-orm/pg-core";
+
+export const opsSchema = pgSchema("ops");
+
+export const staffAccounts = opsSchema.table("staff_accounts", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+  role: text("role").notNull().default("support-read"),
+  mfaEnrolled: boolean("mfa_enrolled").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const staffSessions = opsSchema.table("staff_sessions", {
+  id: text("id").primaryKey(),
+  staffId: text("staff_id").notNull().references(() => staffAccounts.id, { onDelete: "cascade" }),
+  refreshToken: text("refresh_token").notNull().unique(),
+  tokenFamily: text("token_family").notNull(),
+  isRevoked: boolean("is_revoked").notNull().default(false),
+  reusedAt: timestamp("reused_at", { withTimezone: true }),
+  ipAddress: text("ip_address"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+
+
+===== platform-cloud\src\packages\recovery\schema.ts =====
+import { pgSchema, text, timestamp, integer, jsonb } from "drizzle-orm/pg-core";
+
+export const recoverySchema = pgSchema("recovery");
+
+export const recoveryCases = recoverySchema.table("recovery_cases", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull(),
+  accountId: text("account_id").notNull(),
+  state: text("state").notNull().default("pending"), // pending | waiting | approved | completed | canceled
+  requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(),
+  waitingUntil: timestamp("waiting_until", { withTimezone: true }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  canceledAt: timestamp("canceled_at", { withTimezone: true }),
+  approvals: jsonb("approvals").notNull().$type<Array<{ approverId: string; approvedAt: string }>>().default([]),
+  alertContacts: jsonb("alert_contacts").notNull().$type<string[]>().default([]),
+  cancelToken: text("cancel_token").notNull(),
+  reason: text("reason"),
+  cooldownUntil: timestamp("cooldown_until", { withTimezone: true }),
+});
+
+
+
+===== platform-cloud\src\packages\jobs\schema.ts =====
+import { pgSchema, text, timestamp, jsonb, integer } from "drizzle-orm/pg-core";
+
+export const jobsSchema = pgSchema("jobs");
+
+export const backgroundJobs = jobsSchema.table("background_jobs", {
+  id: text("id").primaryKey(),
+  type: text("type").notNull(), // e.g., 'app_registration'
+  payload: jsonb("payload").notNull(),
+  status: text("status").notNull().default("pending"), // pending, processing, completed, failed
+  attempts: integer("attempts").notNull().default(0),
+  maxAttempts: integer("max_attempts").notNull().default(3),
+  error: text("error"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+
+===== platform-cloud\src\kms\schema.ts =====
+import { pgSchema, text, timestamp } from "drizzle-orm/pg-core";
+
+export const kmsSchema = pgSchema("kms");
+
+export const kmsKeys = kmsSchema.table("keys", {
+  keyId: text("key_id").primaryKey(),
+  algorithm: text("algorithm").notNull(),
+  wrappedPrivateKey: text("wrapped_private_key").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+
+===== platform-cloud\src\audit\schema.ts =====
+import { bigserial, integer, pgSchema, text } from "drizzle-orm/pg-core";
+
+export const auditSchema = pgSchema("audit");
+
+/**
+ * Principle 11 / ADR-010 / ADR-013. Same hash rule as the device:
+ * SHA-256("platform.audit.v1" || prev_hash_hex || JCS(entry minus audit_seq, hash))
+ *
+ * created_at is TEXT (ISO-8601 Z), not timestamptz, so the canonical bytes are
+ * byte-identical to the Rust chain. A timestamp type would reformat and break
+ * cross-language hash equality.
+ */
+export const auditEntries = auditSchema.table("audit_entries", {
+  auditSeq: bigserial("audit_seq", { mode: "number" }).primaryKey(),
+  eventSequence: integer("event_sequence"),
+  entityType: text("entity_type").notNull(),
+  entityId: text("entity_id").notNull(),
+  action: text("action").notNull(),
+  actorId: text("actor_id").notNull(),
+  payload: text("payload").notNull(),
+  prevHash: text("prev_hash").notNull(),
+  hash: text("hash").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+
+===== platform-cloud\src\packages\audit\schema.ts =====
+import { bigserial, integer, pgSchema, text } from "drizzle-orm/pg-core";
+
+export const auditSchema = pgSchema("audit");
+
+/**
+ * Principle 11 / ADR-010 / ADR-013. Same hash rule as the device:
+ * SHA-256("platform.audit.v1" || prev_hash_hex || JCS(entry minus audit_seq, hash))
+ *
+ * created_at is TEXT (ISO-8601 Z), not timestamptz, so the canonical bytes are
+ * byte-identical to the Rust chain. A timestamp type would reformat and break
+ * cross-language hash equality.
+ */
+export const auditEntries = auditSchema.table("audit_entries", {
+  auditSeq: bigserial("audit_seq", { mode: "number" }).primaryKey(),
+  eventSequence: integer("event_sequence"),
+  entityType: text("entity_type").notNull(),
+  entityId: text("entity_id").notNull(),
+  action: text("action").notNull(),
+  actorId: text("actor_id").notNull(),
+  payload: text("payload").notNull(),
+  prevHash: text("prev_hash").notNull(),
+  hash: text("hash").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+===== platform-cloud\tests\ops.test.ts =====
+import { describe, expect, it, afterAll } from "vitest";
+import { createOpsApp } from "../src/ops-app.js";
+import { createApp } from "../src/app.js";
+import { pool } from "../src/db/index.js";
+
+const opsApp = await createOpsApp();
+const publicApp = await createApp();
+
+afterAll(async () => { await pool.end(); });
+
+describe("Owner Console /ops (ADR-013)", () => {
+  it("POST /ops/auth/login returns staff token", async () => {
+    const res = await opsApp.request("/ops/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "owner@platform.local", password: "owner-dev-password" }),
+    });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.access_token).toBeDefined();
+  }, 30000);
+
+  it("GET /ops/signups lists customer signups", async () => {
+    // Use a unique email to avoid conflicts with parallel tests
+    const customerEmail = `customer-${crypto.randomUUID()}@test.com`;
+    
+    const signupRes = await publicApp.request("/v1/accounts", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: customerEmail, password: "customer-password" }),
+    });
+    expect(signupRes.status).toBe(201);
+
+    // Login as staff
+    const loginRes = await opsApp.request("/ops/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "owner@platform.local", password: "owner-dev-password" }),
+    });
+    const { access_token } = await loginRes.json();
+
+    // Fetch signups
+    const res = await opsApp.request("/ops/signups", {
+      headers: { authorization: `Bearer ${access_token}` },
+    });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.length).toBeGreaterThan(0);
+    
+    const customer = data.find((u: any) => u.email === customerEmail);
+    expect(customer).toBeDefined();
+  }, 30000);
+
+  it("public listener returns 404 for /ops/* (ADR-013)", async () => {
+    const res = await publicApp.request("/ops/signups");
+    expect(res.status).toBe(404);
+  }, 30000);
+
+  it("staff auth required for /ops/signups", async () => {
+    const res = await opsApp.request("/ops/signups");
+    expect(res.status).toBe(401);
+  }, 30000);
+});
+
+===== platform-cloud\tests\activate.test.ts =====
+import { describe, expect, it, afterAll } from "vitest";
+import { createApp } from "../src/app.js";
+import { db, pool } from "../src/db/index.js";
+import { subscriptions } from "../src/packages/billing/schema.js";
+import { projects } from "../src/packages/projects/schema.js";
+import { eq } from "drizzle-orm";
+import { randomUUID } from "crypto";
+
+const app = await createApp();
+const PW = "correct-horse-battery";
+
+async function setupProject() {
+  const email = `t-${crypto.randomUUID()}@lab.test`;
+  const created = await app.request("/v1/accounts", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password: PW }),
+  }).then((r) => r.json());
+
+  await app.request("/v1/accounts/mfa/enroll", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ account_id: created.account_id }),
+  });
+
+  const session = await app.request("/v1/accounts/sessions", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password: PW }),
+  }).then((r) => r.json());
+
+  const headers = { "content-type": "application/json", "authorization": `Bearer ${session.access_token}` };
+  
+  const projRes = await app.request("/v1/projects", {
+    method: "POST", headers,
+    body: JSON.stringify({ name: "Lab One", business_type: "food_lab", admin_contact: email }),
+  });
+  const project = await projRes.json();
+  return { projectId: project.project_id, headers };
+}
+
+afterAll(async () => { await pool.end(); });
+
+describe("Project activation (ADR-023)", () => {
+  it("should reject activation without active subscription", async () => {
+    const { projectId, headers } = await setupProject();
+    
+    const res = await app.request(`/v1/projects/${projectId}/activate`, {
+      method: "POST", headers,
+    });
+
+    expect(res.status).toBe(409);
+    const data = await res.json();
+    expect(data.error).toBe("ConflictError");
+  }, 120000);
+
+  it("should activate project with active subscription and issue license", async () => {
+    const { projectId, headers } = await setupProject();
+
+    // Create an active subscription directly in DB
+    await db.insert(subscriptions).values({
+      id: randomUUID(),
+      projectId,
+      planId: "plan_1_plus_solo_cloud",
+      state: "active",
+      currentPeriodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    });
+
+    const res = await app.request(`/v1/projects/${projectId}/activate`, {
+      method: "POST", headers,
+    });
+
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.activated).toBe(true);
+    expect(data.license).toBeDefined();
+    expect(data.license.license_id).toBeDefined();
+    expect(data.license.project_id).toBe(projectId);
+    expect(data.license.plan_id).toBe("plan_1_plus_solo_cloud");
+
+    // Verify project state is now "active" in DB
+    const [project] = await db.select().from(projects).where(eq(projects.projectId, projectId));
+    expect(project.licenseState).toBe("active");
+  }, 120000);
+
+  it("should return 404 for non-owned project", async () => {
+    const { headers } = await setupProject();
+    
+    const res = await app.request("/v1/projects/non-existent-id/activate", {
+      method: "POST", headers,
+    });
+
+    expect(res.status).toBe(404);
+  }, 120000);
+
+  it("should require authentication", async () => {
+    const res = await app.request("/v1/projects/some-id/activate", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+
+    expect(res.status).toBe(401);
+  }, 120000);
+});
+
+
+===== platform-cloud\tests\billing.test.ts =====
+import { describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+
+describe("Plans (ADR-021)", () => {
+  it("GET /v1/plans returns all 5 seed plans", async () => {
+    const app = await createApp();
+    const res = await app.request("/v1/plans");
+    expect(res.status).toBe(200);
+    const plans = await res.json();
+    expect(plans).toHaveLength(5);
+  }, 120000);
+
+  it("only Plan 1+ is offered in v1-foodlab", async () => {
+    const app = await createApp();
+    const res = await app.request("/v1/plans");
+    const plans = await res.json();
+    const offered = plans.filter((p: any) => p.offeredInMilestone.includes("v1-foodlab"));
+    expect(offered).toHaveLength(1);
+    expect(offered[0].id).toBe("plan_1_plus_solo_cloud");
+    expect(offered[0].name).toBe("Plan 1+ (Solo Cloud)");
+  }, 120000);
+
+  it("Plan 1 is NOT offered in v1-foodlab (DEVIATIONS §5)", async () => {
+    const app = await createApp();
+    const res = await app.request("/v1/plans");
+    const plans = await res.json();
+    const plan1 = plans.find((p: any) => p.id === "plan_1_local");
+    expect(plan1).toBeDefined();
+    expect(plan1.offeredInMilestone).not.toContain("v1-foodlab");
+  }, 120000);
+
+  it("Plan 1+ has daily cloud backup and 10 GB quota", async () => {
+    const app = await createApp();
+    const res = await app.request("/v1/plans");
+    const plans = await res.json();
+    const plan1Plus = plans.find((p: any) => p.id === "plan_1_plus_solo_cloud");
+    expect(plan1Plus.limits.cloud_backup).toBe("daily");
+    expect(plan1Plus.limits.backup_quota_bytes).toBe(10 * 1024 * 1024 * 1024);
+    expect(plan1Plus.limits.backup_retention_days).toBe(30);
+  }, 120000);
+
+  it("Plan 1 has perpetual licence shape", async () => {
+    const app = await createApp();
+    const res = await app.request("/v1/plans");
+    const plans = await res.json();
+    const plan1 = plans.find((p: any) => p.id === "plan_1_local");
+    expect(plan1.licenceShape).toBe("perpetual");
+  }, 120000);
+
+  it("Plan 4 has manual backup limits", async () => {
+    const app = await createApp();
+    const res = await app.request("/v1/plans");
+    const plans = await res.json();
+    const plan4 = plans.find((p: any) => p.id === "plan_4_enterprise");
+    expect(plan4.limits.cloud_backup).toBe("daily_plus_manual");
+    expect(plan4.limits.manual_backup_count_per_month).toBe(10);
+    expect(plan4.limits.manual_backup_max_bytes).toBe(10 * 1024 * 1024 * 1024);
+    expect(plan4.limits.manual_backup_total_bytes).toBe(100 * 1024 * 1024 * 1024);
+  }, 120000);
+
+  it("plans endpoint requires no authentication (public)", async () => {
+    const app = await createApp();
+    const res = await app.request("/v1/plans");
+    expect(res.status).toBe(200);
+  }, 120000);
+});
+
+
+===== platform-cloud\tests\billing-checkout.test.ts =====
+import { describe, expect, it, afterAll } from "vitest";
+import { createApp } from "../src/app.js";
+import { db, pool } from "../src/db/index.js";
+import { subscriptions } from "../src/packages/billing/schema.js";
+import { eq } from "drizzle-orm";
+
+const app = await createApp();
+const PW = "correct-horse-battery";
+
+async function setupProject() {
+  const email = `t-${crypto.randomUUID()}@lab.test`;
+  const created = await app.request("/v1/accounts", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password: PW }),
+  }).then((r) => r.json());
+
+  await app.request("/v1/accounts/mfa/enroll", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ account_id: created.account_id }),
+  });
+
+  const session = await app.request("/v1/accounts/sessions", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password: PW }),
+  }).then((r) => r.json());
+
+  const headers = { "content-type": "application/json", "authorization": `Bearer ${session.access_token}` };
+  
+  const projRes = await app.request("/v1/projects", {
+    method: "POST", headers,
+    body: JSON.stringify({ name: "Lab One", business_type: "food_lab", admin_contact: email }),
+  });
+  const project = await projRes.json();
+  return { projectId: project.project_id, headers };
+}
+
+afterAll(async () => { await pool.end(); });
+
+describe("Billing checkout/webhook (P2.9)", () => {
+  it("should create checkout session and start 14-day trial", async () => {
+    const { projectId, headers } = await setupProject();
+    
+    const res = await app.request("/v1/billing/checkout", {
+      method: "POST", headers,
+      body: JSON.stringify({ planId: "plan_1_plus_solo_cloud", projectId }),
+    });
+
+    expect(res.status).toBe(201);
+    const data = await res.json();
+    expect(data.checkout_url).toBeDefined();
+    expect(data.session_id).toBeDefined();
+    expect(data.subscription_id).toBeDefined();
+    expect(data.trial_ends_at).toBeDefined();
+
+    // Verify trial is 14 days from now
+    const trialEndsAt = new Date(data.trial_ends_at);
+    const now = new Date();
+    const daysDiff = Math.ceil((trialEndsAt.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+    expect(daysDiff).toBeGreaterThanOrEqual(13);
+    expect(daysDiff).toBeLessThanOrEqual(15);
+  }, 120000);
+
+  it("should reject checkout for non-existent project", async () => {
+    const { headers } = await setupProject();
+    
+    const res = await app.request("/v1/billing/checkout", {
+      method: "POST", headers,
+      body: JSON.stringify({ planId: "plan_1_plus_solo_cloud", projectId: "non-existent" }),
+    });
+
+    expect(res.status).toBe(404);
+  }, 120000);
+
+  it("should reject checkout for non-existent plan", async () => {
+    const { projectId, headers } = await setupProject();
+    
+    const res = await app.request("/v1/billing/checkout", {
+      method: "POST", headers,
+      body: JSON.stringify({ planId: "non-existent-plan", projectId }),
+    });
+
+    expect(res.status).toBe(404);
+  }, 120000);
+
+  it("should process webhook and update subscription state", async () => {
+    const { projectId, headers } = await setupProject();
+    
+    // Create subscription first
+    const checkoutRes = await app.request("/v1/billing/checkout", {
+      method: "POST", headers,
+      body: JSON.stringify({ planId: "plan_1_plus_solo_cloud", projectId }),
+    });
+    const checkoutData = await checkoutRes.json();
+
+    // Send webhook
+    const webhookRes = await app.request("/v1/billing/webhook", {
+      method: "POST",
+      headers: { 
+        "content-type": "application/json",
+        "x-webhook-signature": "stub_signature",
+      },
+      body: JSON.stringify({ 
+        event: "checkout.session.completed",
+        subscription_id: checkoutData.subscription_id,
+      }),
+    });
+
+    expect(webhookRes.status).toBe(200);
+    const webhookData = await webhookRes.json();
+    expect(webhookData.success).toBe(true);
+  }, 120000);
+
+  it("should require authentication for checkout", async () => {
+    const res = await app.request("/v1/billing/checkout", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ planId: "plan_1_plus_solo_cloud", projectId: "some-project" }),
+    });
+
+    expect(res.status).toBe(401);
+  }, 120000);
+});
+
+
+===== platform-cloud\tests\teardown.ts =====
+import { pool } from "../src/db/index.js";
+
+export default async function teardown() {
+  await pool.end();
+}
+
+
+===== platform-cloud\.env.example =====
+PORT=8787
+NODE_ENV=development
+DATABASE_URL=postgres://platform:platform_dev@localhost:5432/platform
+node -e "console.log('CLOUD_MASTER_KEY='+require('crypto').randomBytes(32).toString('hex'))" | Add-Content .env
+Add-Content .env.example "CLOUD_MASTER_KEY=0000000000000000000000000000000000000000000000000000000000000000"
+
+===== platform-cloud\owner-console\proxy.ts =====
+import { NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+
+export function proxy(_request: NextRequest) {
+  return NextResponse.next();
+}
+
+export default proxy;
+
+export const config = { matcher: ['/((?!api|_next/static|_next/image|favicon.ico).*)'] };
+
+===== platform-cloud\owner-console\lib\api.ts =====
+const API = "/api/ops";
+
+let refreshPromise: Promise<boolean> | null = null;
+
+function getCsrfToken(): string | null {
+  if (typeof document === "undefined") return null;
+  const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+async function refreshAccessToken(): Promise<boolean> {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    try {
+      console.log("Ã°Å¸â€â€ž [api] refresh...");
+      const res = await fetch(`${API}/auth/refresh`, { method: "POST" });
+      console.log("Ã°Å¸â€â€ž [api] refresh status:", res.status);
+      return res.ok;
+    } catch (e) {
+      console.error("Ã°Å¸â€â€ž [api] refresh error:", e);
+      return false;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
+async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
+  const method = (options.method || "GET").toUpperCase();
+  const headers = new Headers(options.headers);
+  if (["POST", "PUT", "DELETE", "PATCH"].includes(method)) {
+    const csrf = getCsrfToken();
+    if (csrf) headers.set("X-CSRF-Token", csrf);
+  }
+
+  let res = await fetch(`${API}${path}`, { ...options, headers });
+  console.log(`Ã°Å¸â€œÂ¡ [api] ${method} ${path} -> ${res.status}`);
+
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    const ok = await refreshAccessToken();
+    if (ok) {
+      const retryHeaders = new Headers(options.headers);
+      if (["POST", "PUT", "DELETE", "PATCH"].includes(method)) {
+        const csrf = getCsrfToken();
+        if (csrf) retryHeaders.set("X-CSRF-Token", csrf);
+      }
+      res = await fetch(`${API}${path}`, { ...options, headers: retryHeaders });
+      console.log(`Ã°Å¸â€Â [api] retry ${method} ${path} -> ${res.status}`);
+    } else if (typeof window !== "undefined") {
+      window.location.href = "/login";
+    }
+  }
+  return res;
+}
+
+export async function login(email: string, password: string) {
+  return apiFetch("/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export async function logout() {
+  try {
+    await apiFetch("/auth/logout", { method: "POST" });
+  } finally {
+    if (typeof window !== "undefined") window.location.replace("/login");
+  }
+}
+
+export async function fetchSignups() {
+  const r = await apiFetch("/signups");
+  if (!r.ok) throw new Error("Failed to fetch signups");
+  return r.json();
+}
+
+export async function fetchPendingRecoveries() {
+  const r = await apiFetch("/recovery/pending");
+  if (!r.ok) throw new Error("Failed to fetch recoveries");
+  return r.json();
+}
+
+export async function approveRecovery(id: string) {
+  const r = await apiFetch(`/recovery/${id}/approve`, { method: "POST" });
+  if (!r.ok) throw new Error("Failed to approve recovery");
+  return r.json();
+}
+

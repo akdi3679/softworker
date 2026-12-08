@@ -1,0 +1,253 @@
+﻿C:\Users\user\desktop\softworker
++-- internal-infra
+|   \-- README.md
++-- platform-cloud
+|   +-- drizzle
+|   |   +-- meta
+|   |   |   +-- _journal.json
+|   |   |   +-- 0000_snapshot.json
+|   |   |   +-- 0001_snapshot.json
+|   |   |   +-- 0002_snapshot.json
+|   |   |   +-- 0003_snapshot.json
+|   |   |   +-- 0004_snapshot.json
+|   |   |   +-- 0005_snapshot.json
+|   |   |   +-- 0006_snapshot.json
+|   |   |   +-- 0007_snapshot.json
+|   |   |   +-- 0008_snapshot.json
+|   |   |   +-- 0009_snapshot.json
+|   |   |   +-- 0010_snapshot.json
+|   |   |   +-- 0011_snapshot.json
+|   |   |   +-- 0012_snapshot.json
+|   |   |   +-- 0013_snapshot.json
+|   |   |   +-- 0014_snapshot.json
+|   |   |   +-- 0015_snapshot.json
+|   |   |   +-- 0016_snapshot.json
+|   |   |   +-- 0017_snapshot.json
+|   |   |   +-- 0018_snapshot.json
+|   |   |   +-- 0019_snapshot.json
+|   |   |   +-- 0020_snapshot.json
+|   |   |   +-- 0021_snapshot.json
+|   |   |   +-- 0022_snapshot.json
+|   |   |   +-- 0023_snapshot.json
+|   |   |   +-- 0024_snapshot.json
+|   |   |   +-- 0025_snapshot.json
+|   |   |   \-- 0026_snapshot.json
+|   |   +-- 0000_schemas.sql
+|   |   +-- 0001_nasty_redwing.sql
+|   |   +-- 0002_remarkable_virginia_dare.sql
+|   |   +-- 0003_nappy_screwball.sql
+|   |   +-- 0004_abandoned_slapstick.sql
+|   |   +-- 0005_clear_korg.sql
+|   |   +-- 0006_even_metal_master.sql
+|   |   +-- 0007_warm_chimera.sql
+|   |   +-- 0008_glamorous_gamora.sql
+|   |   +-- 0009_classy_blur.sql
+|   |   +-- 0010_flippant_tempest.sql
+|   |   +-- 0011_adorable_martin_li.sql
+|   |   +-- 0012_nostalgic_bullseye.sql
+|   |   +-- 0013_loud_butterfly.sql
+|   |   +-- 0014_optimal_human_fly.sql
+|   |   +-- 0015_cynical_spirit.sql
+|   |   +-- 0016_dazzling_rachel_grey.sql
+|   |   +-- 0017_gray_night_thrasher.sql
+|   |   +-- 0018_burly_earthquake.sql
+|   |   +-- 0019_small_jean_grey.sql
+|   |   +-- 0020_workable_hellfire_club.sql
+|   |   +-- 0021_heavy_brood.sql
+|   |   +-- 0022_spooky_meltdown.sql
+|   |   +-- 0023_slippery_talisman.sql
+|   |   +-- 0024_productive_jigsaw.sql
+|   |   +-- 0025_old_warbird.sql
+|   |   \-- 0026_cultured_lady_bullseye.sql
+|   +-- migrations
+|   +-- owner-console
+|   |   +-- app
+|   |   |   +-- api
+|   |   |   |   \-- ops
+|   |   |   |       \-- [...path]
+|   |   |   |           \-- route.ts
+|   |   |   +-- login
+|   |   |   |   \-- page.tsx
+|   |   |   +-- modules
+|   |   |   |   \-- page.tsx
+|   |   |   +-- plans
+|   |   |   |   \-- page.tsx
+|   |   |   +-- recovery
+|   |   |   |   \-- page.tsx
+|   |   |   +-- signups
+|   |   |   |   \-- page.tsx
+|   |   |   +-- globals.css
+|   |   |   +-- layout.tsx
+|   |   |   \-- page.tsx
+|   |   +-- components
+|   |   |   \-- layout.tsx
+|   |   +-- lib
+|   |   |   \-- api.ts
+|   |   +-- public
+|   |   |   +-- file.svg
+|   |   |   +-- globe.svg
+|   |   |   +-- next.svg
+|   |   |   +-- vercel.svg
+|   |   |   \-- window.svg
+|   |   +-- .gitignore
+|   |   +-- AGENTS.md
+|   |   +-- eslint.config.mjs
+|   |   +-- next.config.mjs
+|   |   +-- next-env.d.ts
+|   |   +-- package.json
+|   |   +-- package-lock.json
+|   |   +-- pnpm-workspace.yaml
+|   |   +-- proxy.ts
+|   |   +-- README.md
+|   |   \-- tsconfig.json
+|   +-- src
+|   |   +-- audit
+|   |   |   +-- chain.ts
+|   |   |   \-- schema.ts
+|   |   +-- db
+|   |   |   \-- index.ts
+|   |   +-- kms
+|   |   |   +-- index.ts
+|   |   |   \-- schema.ts
+|   |   +-- packages
+|   |   |   +-- audit
+|   |   |   |   +-- chain.ts
+|   |   |   |   \-- schema.ts
+|   |   |   +-- auth
+|   |   |   |   +-- index.ts
+|   |   |   |   +-- jwt.ts
+|   |   |   |   +-- mfa.ts
+|   |   |   |   +-- password.ts
+|   |   |   |   \-- schema.ts
+|   |   |   +-- backups
+|   |   |   |   +-- index.ts
+|   |   |   |   \-- schema.ts
+|   |   |   +-- billing
+|   |   |   |   +-- index.ts
+|   |   |   |   +-- provider.ts
+|   |   |   |   +-- schema.ts
+|   |   |   |   \-- seed.ts
+|   |   |   +-- discovery
+|   |   |   |   \-- schema.ts
+|   |   |   +-- jobs
+|   |   |   |   +-- schema.ts
+|   |   |   |   \-- worker.ts
+|   |   |   +-- modules
+|   |   |   |   +-- index.ts
+|   |   |   |   +-- schema.ts
+|   |   |   |   \-- signer.ts
+|   |   |   +-- ops
+|   |   |   |   +-- index.ts
+|   |   |   |   \-- schema.ts
+|   |   |   +-- projects
+|   |   |   |   +-- index.ts
+|   |   |   |   \-- schema.ts
+|   |   |   \-- recovery
+|   |   |       +-- index.ts
+|   |   |       \-- schema.ts
+|   |   +-- app.ts
+|   |   +-- env.ts
+|   |   +-- index.ts
+|   |   \-- ops-app.ts
+|   +-- tests
+|   |   +-- activate.test.ts
+|   |   +-- auth.test.ts
+|   |   +-- backups.test.ts
+|   |   +-- billing.test.ts
+|   |   +-- billing-checkout.test.ts
+|   |   +-- boundary.test.ts
+|   |   +-- device-auth.test.ts
+|   |   +-- mfa.test.ts
+|   |   +-- modules.test.ts
+|   |   +-- module-signer.test.ts
+|   |   +-- ops.test.ts
+|   |   +-- projects.test.ts
+|   |   +-- recovery.test.ts
+|   |   \-- teardown.ts
+|   +-- .env.example
+|   +-- .gitignore
+|   +-- drizzle.config.ts
+|   +-- package.json
+|   +-- pnpm-lock.yaml
+|   +-- pnpm-workspace.yaml
+|   +-- tsconfig.json
+|   \-- vitest.config.ts
++-- product
+|   +-- apps
+|   |   \-- admin
+|   |       +-- public
+|   |       |   +-- tauri.svg
+|   |       |   \-- vite.svg
+|   |       +-- src
+|   |       |   +-- assets
+|   |       |   |   \-- react.svg
+|   |       |   +-- App.css
+|   |       |   +-- App.tsx
+|   |       |   +-- main.tsx
+|   |       |   +-- Spikes.tsx
+|   |       |   \-- vite-env.d.ts
+|   |       +-- src-tauri
+|   |       |   +-- capabilities
+|   |       |   |   \-- default.json
+|   |       |   +-- icons
+|   |       |   +-- migrations
+|   |       |   |   +-- admin_state
+|   |       |   |   |   \-- 001.sql
+|   |       |   |   \-- platform
+|   |       |   |       \-- 001.sql
+|   |       |   +-- src
+|   |       |   |   +-- commands
+|   |       |   |   |   \-- mod.rs
+|   |       |   |   +-- audit.rs
+|   |       |   |   +-- events.rs
+|   |       |   |   +-- keys.rs
+|   |       |   |   +-- lib.rs
+|   |       |   |   +-- main.rs
+|   |       |   |   +-- project.rs
+|   |       |   |   +-- schema.rs
+|   |       |   |   +-- session.rs
+|   |       |   |   \-- state.rs
+|   |       |   +-- .gitignore
+|   |       |   +-- build.rs
+|   |       |   +-- Cargo.lock
+|   |       |   +-- Cargo.toml
+|   |       |   \-- tauri.conf.json
+|   |       +-- .gitignore
+|   |       +-- index.html
+|   |       +-- package.json
+|   |       +-- README.md
+|   |       +-- tsconfig.json
+|   |       +-- tsconfig.node.json
+|   |       \-- vite.config.ts
+|   +-- packages
+|   |   \-- contracts
+|   |       +-- src
+|   |       |   \-- index.ts
+|   |       \-- package.json
+|   +-- spikes
+|   |   +-- sqlcipher-spike
+|   |   |   +-- src
+|   |   |   |   \-- main.rs
+|   |   |   +-- .gitignore
+|   |   |   +-- Cargo.lock
+|   |   |   \-- Cargo.toml
+|   |   +-- wasmtime-spike
+|   |   |   +-- src
+|   |   |   |   \-- main.rs
+|   |   |   +-- Cargo.lock
+|   |   |   \-- Cargo.toml
+|   |   \-- SPIKES.md
+|   +-- .gitattributes
+|   +-- .gitignore
+|   +-- agent.md
+|   +-- package.json
+|   +-- pnpm-lock.yaml
+|   \-- pnpm-workspace.yaml
++-- scripts
+|   \-- phase0-accept.ps1
++-- .gitignore
++-- BUILD-TRACKER.md
++-- files-dump.txt
+\-- project-tree.txt
+
+TOTAL: 57 dirs, 193 files  (excluded: node_modules, target, dist, .git, .turbo, .next, .vite, .cache, coverage, gen, out, .idea, .vscode)

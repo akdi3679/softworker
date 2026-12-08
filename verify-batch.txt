@@ -1,0 +1,705 @@
+﻿
+===== platform-cloud\src\packages\auth\index.ts =====
+import { Hono } from "hono";
+import { randomUUID, randomBytes } from "node:crypto";
+import { createPublicKey, verify as cryptoVerify } from "node:crypto";
+import { z } from "zod";
+import { eq, and, gt } from "drizzle-orm";
+import type { MiddlewareHandler } from "hono";
+
+import { db } from "../../db/index.js";
+import { appendAudit, nowZ } from "../../audit/chain.js";
+import { accounts, accountContacts, sessions, totpSecrets, devices, deviceChallenges } from "./schema.js";
+import { hashPassword, verifyPassword, MIN_PASSWORD_LENGTH } from "./password.js";
+import { enrollMfa } from "./mfa.js";
+import { signSessionJWT, verifySessionJWT } from "./jwt.js";
+
+const CreateAccount = z.object({
+  email: z.string().email().max(254),
+  password: z.string().min(MIN_PASSWORD_LENGTH).max(256),
+});
+
+const Login = z.object({
+  email: z.string().email(),
+  password: z.string(),
+});
+
+// Middleware: requireAccount (MUST BE DEFINED BEFORE USE)
+export const requireAccount: MiddlewareHandler = async (c, next) => {
+  const header = c.req.header("authorization") ?? "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+  if (!token) return c.json({ error: "AuthorizationError" }, 401);
+
+  const payload = await verifySessionJWT(token);
+  if (!payload) return c.json({ error: "AuthorizationError", detail: "invalid or expired token" }, 401);
+
+  const session = await db.select().from(sessions).where(eq(sessions.id, payload.sessionId)).then(r => r[0]);
+  if (!session || session.expiresAt < new Date()) {
+    return c.json({ error: "AuthorizationError", detail: "session revoked or expired" }, 401);
+  }
+
+  c.set("accountId", payload.accountId);
+  c.set("sessionId", payload.sessionId);
+  await next();
+};
+
+export const authRouter = new Hono();
+
+// POST /v1/accounts
+authRouter.post("/accounts", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateAccount.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: "ValidationError", detail: parsed.error.issues }, 400);
+  }
+  const { email, password } = parsed.data;
+  const id = randomUUID();
+  const passwordHash = await hashPassword(password);
+  const now = nowZ();
+
+  try {
+    await db.transaction(async (tx) => {
+      await tx.insert(accounts).values({ id, email, passwordHash, mfaEnrolled: false });
+      console.log(`[NOTIFICATION] New customer signup: ${email} (account_id: ${id})`);
+
+      await tx.insert(accountContacts).values({
+        id: randomUUID(),
+        accountId: id,
+        kind: "email",
+        value: email,
+        isSignup: true,
+      });
+      await appendAudit(tx, {
+        event_sequence: null,
+        entity_type: "account",
+        entity_id: id,
+        action: "create",
+        actor_id: `account:${id}`,
+        payload: { email },
+        created_at: now,
+      });
+    });
+  } catch (e: any) {
+    const pgCode = e?.cause?.code ?? e?.code;
+    if (String(pgCode) === "23505") {
+      return c.json({ error: "ConflictError", detail: "email already registered" }, 409);
+    }
+    throw e;
+  }
+
+  return c.json({ account_id: id, email, mfa_enrolled: false }, 201);
+});
+
+// POST /v1/accounts/mfa/enroll
+authRouter.post("/accounts/mfa/enroll", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = z.object({ account_id: z.string().min(1) }).safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: "ValidationError", detail: parsed.error.issues }, 400);
+  }
+  const accountId = parsed.data.account_id;
+
+  const account = await db.select().from(accounts).where(eq(accounts.id, accountId)).then(r => r[0]);
+  if (!account) return c.json({ error: "NotFoundError", detail: "no such account" }, 404);
+
+  const secret = await enrollMfa(accountId);
+  return c.json({
+    secret,
+    qrUri: `otpauth://totp/FoodLab:${account.email}?secret=${secret}&issuer=FoodLab`,
+    mfa_enrolled: true,
+  }, 201);
+});
+
+// POST /v1/accounts/sessions
+authRouter.post("/accounts/sessions", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = Login.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: "ValidationError", detail: parsed.error.issues }, 400);
+  }
+  const { email, password } = parsed.data;
+
+  const account = await db.select().from(accounts).where(eq(accounts.email, email)).then(r => r[0]);
+  if (!account) return c.json({ error: "AuthorizationError" }, 401);
+
+  const valid = await verifyPassword(account.passwordHash, password);
+  if (!valid) return c.json({ error: "AuthorizationError" }, 401);
+
+  if (!account.mfaEnrolled) {
+    return c.json({ error: "AuthorizationError", detail: "MFA not enrolled" }, 401);
+  }
+
+  const sessionId = randomUUID();
+  const refreshToken = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+  const jwt = await signSessionJWT({
+    accountId: account.id,
+    deviceId: "pending",
+    sessionId,
+  });
+
+  await db.insert(sessions).values({
+    id: sessionId,
+    accountId: account.id,
+    deviceId: "pending",
+    token: jwt,
+    refreshToken,
+    expiresAt,
+  });
+
+  return c.json({ 
+    access_token: jwt, 
+    refresh_token: refreshToken, 
+    expires_in: 900,
+    token_type: "Bearer" 
+  }, 201);
+});
+
+// POST /v1/accounts/sessions/refresh
+authRouter.post("/accounts/sessions/refresh", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = z.object({ refresh_token: z.string() }).safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: "ValidationError", detail: parsed.error.issues }, 400);
+  }
+
+  const session = await db.select().from(sessions).where(eq(sessions.refreshToken, parsed.data.refresh_token)).then(r => r[0]);
+  if (!session || session.expiresAt < new Date()) {
+    return c.json({ error: "AuthorizationError", detail: "invalid or expired refresh token" }, 401);
+  }
+
+  const jwt = await signSessionJWT({
+    accountId: session.accountId,
+    deviceId: session.deviceId,
+    sessionId: session.id,
+  });
+
+  await db.update(sessions).set({ token: jwt }).where(eq(sessions.id, session.id));
+
+  return c.json({ 
+    access_token: jwt, 
+    expires_in: 900,
+    token_type: "Bearer" 
+  });
+});
+
+// POST /v1/accounts/sessions/revoke
+authRouter.post("/accounts/sessions/revoke", requireAccount, async (c) => {
+  const sessionId = c.get("sessionId") as string;
+  await db.delete(sessions).where(eq(sessions.id, sessionId));
+  return c.json({ success: true });
+});
+
+// POST /v1/devices/register
+authRouter.post("/devices/register", requireAccount, async (c) => {
+  const accountId = c.get("accountId") as string;
+  const body = await c.req.json().catch(() => null);
+  const parsed = z.object({
+    signing_pubkey: z.string().regex(/^[0-9a-f]{64}$/, "signing_pubkey must be 32 bytes (64 hex chars)"),
+    encryption_pubkey: z.string().regex(/^[0-9a-f]{64}$/, "encryption_pubkey must be 32 bytes (64 hex chars)"),
+  }).safeParse(body);
+
+  if (!parsed.success) {
+    return c.json({ error: "ValidationError", detail: parsed.error.issues }, 400);
+  }
+
+  const deviceId = randomUUID();
+  await db.insert(devices).values({
+    id: deviceId,
+    accountId,
+    signingPubkey: parsed.data.signing_pubkey,
+    encryptionPubkey: parsed.data.encryption_pubkey,
+  });
+
+  return c.json({ device_id: deviceId }, 201);
+});
+
+// POST /v1/devices/:id/challenge
+authRouter.post("/devices/:id/challenge", async (c) => {
+  const deviceId = c.req.param("id");
+  
+  const device = await db.select().from(devices).where(eq(devices.id, deviceId)).then(r => r[0]);
+  if (!device) {
+    return c.json({ error: "NotFoundError", detail: "device not found" }, 404);
+  }
+
+  const nonceBytes = randomBytes(32);
+  const nonce = nonceBytes.toString("base64url");
+  const challengeId = randomUUID();
+  const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+
+  await db.insert(deviceChallenges).values({
+    id: challengeId,
+    deviceId,
+    nonce,
+    expiresAt,
+  });
+
+  return c.json({ challenge_id: challengeId, nonce }, 200);
+});
+
+// POST /v1/devices/:id/verify
+authRouter.post("/devices/:id/verify", async (c) => {
+  const deviceId = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  const parsed = z.object({
+    challenge_id: z.string(),
+    nonce: z.string(),
+    signature: z.string().regex(/^[0-9a-f]{128}$/, "signature must be 64 bytes (128 hex chars)"),
+  }).safeParse(body);
+
+  if (!parsed.success) {
+    return c.json({ error: "ValidationError", detail: parsed.error.issues }, 400);
+  }
+
+  const device = await db.select().from(devices).where(eq(devices.id, deviceId)).then(r => r[0]);
+  if (!device) return c.json({ error: "NotFoundError" }, 404);
+
+  const challenge = await db.select().from(deviceChallenges).where(eq(deviceChallenges.id, parsed.data.challenge_id)).then(r => r[0]);
+  if (!challenge || challenge.deviceId !== deviceId) {
+    return c.json({ error: "AuthorizationError", detail: "invalid challenge" }, 401);
+  }
+  if (challenge.expiresAt < new Date()) {
+    await db.delete(deviceChallenges).where(eq(deviceChallenges.id, challenge.id));
+    return c.json({ error: "AuthorizationError", detail: "challenge expired" }, 401);
+  }
+  if (challenge.nonce !== parsed.data.nonce) {
+    return c.json({ error: "AuthorizationError", detail: "nonce mismatch" }, 401);
+  }
+
+  try {
+    const pubKeyBytes = Buffer.from(device.signingPubkey, "hex");
+    const sigBytes = Buffer.from(parsed.data.signature, "hex");
+    const nonceBytes = Buffer.from(parsed.data.nonce, "hex");
+
+    const pubKeyObj = createPublicKey({
+      key: Buffer.concat([
+        Buffer.from("302a300506032b6570032100", "hex"),
+        pubKeyBytes,
+      ]),
+      format: "der",
+      type: "spki",
+    });
+
+    const isValid = cryptoVerify(null, nonceBytes, pubKeyObj, sigBytes);
+
+    if (!isValid) {
+      return c.json({ error: "AuthorizationError", detail: "invalid signature" }, 401);
+    }
+
+    await db.delete(deviceChallenges).where(eq(deviceChallenges.id, challenge.id));
+    return c.json({ verified: true });
+  } catch (err) {
+    return c.json({ error: "AuthorizationError", detail: "verification failed" }, 401);
+  }
+});
+
+
+===== platform-cloud\src\packages\auth\password.ts =====
+import argon2 from "argon2";
+
+/** ADR-010: Argon2id, >= 64 MB memory cost. */
+const HASH_OPTIONS: argon2.Options = {
+  type: argon2.argon2id,
+  memoryCost: 65_536,   // 64 MB in KiB
+  timeCost: 3,
+  parallelism: 1,
+};
+
+export const MIN_PASSWORD_LENGTH = 12;
+
+export async function hashPassword(plain: string): Promise<string> {
+  return argon2.hash(plain, HASH_OPTIONS);
+}
+
+export async function verifyPassword(hash: string, plain: string): Promise<boolean> {
+  try {
+    return await argon2.verify(hash, plain);
+  } catch {
+    return false;
+  }
+}
+
+
+===== platform-cloud\src\packages\auth\mfa.ts =====
+import { randomBytes } from "node:crypto";
+import { encode as base32Encode } from "hi-base32";
+import { db } from "../../db/index.js";
+import { eq } from "drizzle-orm";
+import { accounts, totpSecrets } from "./schema.js";
+
+export async function enrollMfa(accountId: string): Promise<string> {
+  const secretBytes = randomBytes(20);
+  const secret = base32Encode(secretBytes).replace(/=/g, "");
+
+  await db.insert(totpSecrets).values({ accountId, secret });
+  await db.update(accounts).set({ mfaEnrolled: true }).where(eq(accounts.id, accountId));
+
+  return secret;
+}
+
+export async function getMfaSecret(accountId: string): Promise<string | null> {
+  const row = await db.query.totpSecrets.findFirst({ where: { accountId } });
+  return row?.secret ?? null;
+}
+
+===== platform-cloud\src\packages\recovery\index.ts =====
+import { Hono } from "hono";
+import { randomUUID, randomBytes } from "node:crypto";
+import { eq, and, desc } from "drizzle-orm";
+import { db } from "../../db/index.js";
+import { recoveryCases } from "./schema.js";
+import { requireAccount } from "../auth/index.js";
+import { findOwnedProject } from "../projects/index.js";
+
+export const recoveryRouter = new Hono();
+
+// Stub email sender (ADR-010: alert EVERY contact)
+async function sendRecoveryAlerts(projectId: string, contacts: string[], caseId: string) {
+  for (const contact of contacts) {
+    console.log(`[EMAIL ALERT] Recovery case ${caseId} initiated for project ${projectId}. Contact: ${contact}`);
+    // TODO: Integrate real email provider (e.g., Resend/SendGrid) in Phase 3/4
+  }
+}
+
+// POST /v1/recovery/initiate
+recoveryRouter.post("/recovery/initiate", requireAccount, async (c) => {
+  const accountId = c.get("accountId") as string;
+  const body = await c.req.json().catch(() => null);
+  const { projectId, reason } = body || {};
+
+  if (!projectId) {
+    return c.json({ error: "ValidationError", detail: "projectId required" }, 400);
+  }
+
+  const project = await findOwnedProject(accountId, projectId);
+  if (!project) {
+    return c.json({ error: "NotFoundError", detail: "project not found" }, 404);
+  }
+
+  // Check cooling-off period
+  const [recentCase] = await db.select().from(recoveryCases)
+    .where(eq(recoveryCases.projectId, projectId))
+    .orderBy(desc(recoveryCases.completedAt))
+    .limit(1);
+
+  if (recentCase && recentCase.cooldownUntil && new Date() < recentCase.cooldownUntil) {
+    return c.json({ error: "ConflictError", detail: "7-day cooling-off period is still active" }, 409);
+  }
+
+  // Check for existing active recovery case
+  const [existing] = await db.select().from(recoveryCases)
+    .where(and(
+      eq(recoveryCases.projectId, projectId),
+      eq(recoveryCases.state, "pending")
+    ))
+    .limit(1);
+
+  if (existing) {
+    return c.json({ error: "ConflictError", detail: "recovery case already exists" }, 409);
+  }
+
+  // Create recovery case with 48h wait
+  const caseId = randomUUID();
+  const cancelToken = randomBytes(32).toString("base64url");
+  const waitingUntil = new Date(Date.now() + 48 * 60 * 60 * 1000); // 48 hours
+
+  // TODO: Fetch all account contacts and send alerts (ADR-010)
+  const alertContacts = ["signup@example.com"]; // Placeholder
+
+  await db.insert(recoveryCases).values({
+    id: caseId,
+    projectId,
+    accountId,
+    state: "pending",
+    waitingUntil,
+    alertContacts,
+    cancelToken,
+    reason: reason || null,
+  });
+
+  // Trigger alerts to all contacts
+  await sendRecoveryAlerts(projectId, alertContacts, caseId);
+
+  return c.json({
+    recovery_id: caseId,
+    state: "pending",
+    waiting_until: waitingUntil.toISOString(),
+    cancel_token: cancelToken,
+    message: "Recovery case created. 48-hour waiting period started. Alerts sent to all contacts.",
+  }, 201);
+});
+
+// POST /v1/recovery/cancel
+recoveryRouter.post("/recovery/cancel", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const { recoveryId, cancelToken } = body || {};
+
+  if (!recoveryId || !cancelToken) {
+    return c.json({ error: "ValidationError", detail: "recoveryId and cancelToken required" }, 400);
+  }
+
+  const [recoveryCase] = await db.select().from(recoveryCases)
+    .where(eq(recoveryCases.id, recoveryId))
+    .limit(1);
+
+  if (!recoveryCase) {
+    return c.json({ error: "NotFoundError", detail: "recovery case not found" }, 404);
+  }
+
+  if (recoveryCase.cancelToken !== cancelToken) {
+    return c.json({ error: "AuthorizationError", detail: "invalid cancel token" }, 401);
+  }
+
+  if (recoveryCase.state !== "pending") {
+    return c.json({ error: "ConflictError", detail: "recovery case cannot be canceled in current state" }, 409);
+  }
+
+  await db.update(recoveryCases)
+    .set({ 
+      state: "canceled", 
+      canceledAt: new Date(),
+      cooldownUntil: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) // 7 days cooling-off after cancel
+    })
+    .where(eq(recoveryCases.id, recoveryId));
+
+  return c.json({ success: true, message: "Recovery case canceled. 7-day cooling-off period started." });
+});
+
+
+===== platform-cloud\src\packages\backups\index.ts =====
+import { Hono } from "hono";
+import { eq, and, desc } from "drizzle-orm";
+import { db } from "../../db/index.js";
+import { backups } from "./schema.js";
+import { findOwnedProject } from "../projects/index.js";
+import { requireAccount } from "../auth/index.js";
+
+export const backupsRouter = new Hono();
+
+backupsRouter.get("/projects/:projectId/backups", requireAccount, async (c) => {
+  const accountId = c.get("accountId") as string;
+  const projectId = c.req.param("projectId");
+
+  const project = await findOwnedProject(accountId, projectId);
+  if (!project) {
+    return c.json({ error: "NotFoundError", detail: "project not found" }, 404);
+  }
+
+  const rows = await db.select().from(backups).where(eq(backups.projectId, projectId)).orderBy(desc(backups.createdAt));
+  
+  return c.json(rows.map(b => ({
+    backup_id: b.backupId,
+    size_bytes: b.sizeBytes,
+    status: b.status,
+    created_at: b.createdAt.toISOString(),
+  })));
+});
+
+backupsRouter.get("/projects/:projectId/backups/latest", requireAccount, async (c) => {
+  const accountId = c.get("accountId") as string;
+  const projectId = c.req.param("projectId");
+
+  const project = await findOwnedProject(accountId, projectId);
+  if (!project) {
+    return c.json({ error: "NotFoundError", detail: "project not found" }, 404);
+  }
+
+  const [latest] = await db.select().from(backups).where(eq(backups.projectId, projectId)).orderBy(desc(backups.createdAt)).limit(1);
+  if (!latest) {
+    return c.json({ error: "NotFoundError", detail: "no backups found" }, 404);
+  }
+
+  return c.json({
+    backup_id: latest.backupId,
+    size_bytes: latest.sizeBytes,
+    status: latest.status,
+    created_at: latest.createdAt.toISOString(),
+  });
+});
+
+backupsRouter.get("/projects/:projectId/backups/:backupId", requireAccount, async (c) => {
+  const accountId = c.get("accountId") as string;
+  const projectId = c.req.param("projectId");
+  const backupId = c.req.param("backupId");
+
+  const project = await findOwnedProject(accountId, projectId);
+  if (!project) {
+    return c.json({ error: "NotFoundError", detail: "project not found" }, 404);
+  }
+
+  const [backup] = await db.select().from(backups).where(and(eq(backups.backupId, backupId), eq(backups.projectId, projectId))).limit(1);
+  if (!backup) {
+    return c.json({ error: "NotFoundError", detail: "backup not found" }, 404);
+  }
+
+  return c.json({
+    backup_id: backup.backupId,
+    size_bytes: backup.sizeBytes,
+    wrapped_backup_key: backup.wrappedBackupKey,
+    status: backup.status,
+    created_at: backup.createdAt.toISOString(),
+  });
+});
+
+
+===== platform-cloud\src\packages\jobs\worker.ts =====
+import { eq, and, lt } from "drizzle-orm";
+import { db } from "../../db/index.js";
+import { backgroundJobs } from "./schema.js";
+import { cleanupRevokedTokens, cleanupExpiredTokens } from "../ops/index.js";
+import { randomUUID } from "node:crypto";
+
+let isRunning = false;
+
+async function processAppRegistration(payload: any) {
+  await new Promise(resolve => setTimeout(resolve, 500));
+  if (Math.random() < 0.1) {
+    throw new Error("Simulated transient network failure");
+  }
+  console.log(`[JOB] Successfully processed app registration for project: ${payload.projectId}`);
+}
+
+async function processJob(job: any) {
+  try {
+    if (job.type === "app_registration") {
+      await processAppRegistration(job.payload);
+    } else {
+      console.warn(`[JOB] Unknown job type: ${job.type}`);
+    }
+
+    await db.update(backgroundJobs)
+      .set({ status: "completed", updatedAt: new Date() })
+      .where(eq(backgroundJobs.id, job.id));
+      
+  } catch (error: any) {
+    const attempts = job.attempts + 1;
+    const maxAttempts = job.maxAttempts || 3;
+
+    if (attempts >= maxAttempts) {
+      await db.update(backgroundJobs)
+        .set({ status: "failed", attempts, error: error.message, updatedAt: new Date() })
+        .where(eq(backgroundJobs.id, job.id));
+      console.error(`[JOB] Job ${job.id} failed permanently after ${attempts} attempts:`, error.message);
+    } else {
+      await db.update(backgroundJobs)
+        .set({ status: "pending", attempts, error: error.message, updatedAt: new Date() })
+        .where(eq(backgroundJobs.id, job.id));
+      console.warn(`[JOB] Job ${job.id} failed (attempt ${attempts}/${maxAttempts}), scheduled for retry.`);
+    }
+  }
+}
+
+export async function startBackgroundWorker() {
+  if (isRunning) return;
+  isRunning = true;
+  console.log("[WORKER] Background job worker started.");
+
+  let cleanupCounter = 0;
+
+  const poll = async () => {
+    if (!isRunning) return;
+
+    try {
+      const jobs = await db.select().from(backgroundJobs)
+        .where(and(
+          eq(backgroundJobs.status, "pending"),
+          lt(backgroundJobs.attempts, backgroundJobs.maxAttempts)
+        ))
+        .limit(5);
+
+      for (const job of jobs) {
+        await db.update(backgroundJobs)
+          .set({ status: "processing", updatedAt: new Date() })
+          .where(eq(backgroundJobs.id, job.id));
+        
+        processJob(job).catch(err => console.error("[WORKER] Unhandled job error:", err));
+      }
+
+      // ✅ Cleanup toutes les heures (30 polls * 2s = 60s, donc toutes les 60 minutes)
+      cleanupCounter++;
+      if (cleanupCounter >= 1800) { // 1800 * 2s = 3600s = 1h
+        cleanupCounter = 0;
+        try {
+          await cleanupRevokedTokens();
+          await cleanupExpiredTokens();
+        } catch (err) {
+          console.error("[WORKER] Cleanup error:", err);
+        }
+      }
+    } catch (err) {
+      console.error("[WORKER] Polling error:", err);
+    }
+
+    setTimeout(poll, 2000);
+  };
+
+  poll();
+}
+
+export function stopBackgroundWorker() {
+  isRunning = false;
+  console.log("[WORKER] Background job worker stopped.");
+}
+
+export async function enqueueJob(type: string, payload: any, maxAttempts = 3) {
+  const jobId = randomUUID();
+  await db.insert(backgroundJobs).values({
+    id: jobId,
+    type,
+    payload,
+    status: "pending",
+    attempts: 0,
+    maxAttempts,
+  });
+  return jobId;
+}
+
+
+===== product\spikes\SPIKES.md =====
+# Phase 0 Spike Report - FoodLab v1
+Completed 2026-11-25 · Windows / WebView2
+
+## Spike A - SQLCipher (ADR-005)
+| Item | Result |
+|---|---|
+| Version | SQLCipher 4.20.0 community (SQLite 3.54.1) · libsqlite3-sys 0.40.0 · rusqlite 0.43.0 |
+| Key format | PRAGMA key = "x'hex'" confirmed |
+| Correct-key reopen | PASS |
+| Wrong-key open | PASS - refused (hmac check failed pgno=1 is the expected log) |
+| Keyless open | PASS - refused |
+| Ciphertext header | PASS - no plaintext SQLite marker |
+| VACUUM INTO | Succeeded, output CIPHERTEXT on 4.20.0. Historical plaintext risk did not reproduce. Ban + assertion test retained. |
+| sqlcipher_export | PASS - ciphertext, readable with key |
+| Windows build requirement | bundled-sqlcipher-vendored-openssl + Strawberry Perl 5.42.3 ahead of Git in PATH. Git MSYS perl lacks Locale::Maketext::Simple. CI inherits this. |
+
+## Spike B - Wasmtime (ADR-006)
+| Item | Result |
+|---|---|
+| Version | 51.0.0 |
+| Engine / compile | 0.78 ms / 8.92 ms |
+| Cold instantiate+call | 0.261 ms |
+| Warm median / p95 | 0.005 ms / 0.010 ms (n=1000) |
+| Memory footprint | Deferred to Phase 6a - a trivial add-module RSS is not representative of the real food-lab component. Timing baseline is the Phase 0 deliverable. |
+
+## Spike C - CSP inheritance (ADR-011 §4) - DECISION
+Relaxed parent: nonce EXECUTED, localStorage blocked, parent DOM blocked, inline style applied, fetch blocked, rogue blocked.
+STRICT parent (script-src none): nonce BLOCKED, rogue blocked.
+Finding: WebView2 inherits the parent CSP into about:srcdoc.
+DECISION: custom-protocol delivery (ADR-011 §3.2). srcdoc rejected.
+Frame stays sandbox="allow-scripts" WITHOUT allow-same-origin, so opaque origin and all isolation are unchanged. Handler serves only hash-verified bundle bytes, no query parameters, no filesystem path resolution, registered per module load.
+
+## Spike D - Radix under style CSP (ADR-011 §3.1)
+Dropdown, Dialog, Tooltip all render and position correctly under style-src-attr unsafe-inline. Re-verified inside the real frame at Phase 6b.
+
+## Shell CSP
+script-src self, style-src-attr unsafe-inline, connect-src self ipc: http://ipc.localhost ws://localhost:1420, frame-src none until Phase 6b registers the module scheme. Spike harness gated to import.meta.env.DEV.
+
+## Pins
+Node 24.13.0 · pnpm 9.12.0 · Rust/Cargo 1.98.1 · rusqlite 0.43.0 · libsqlite3-sys 0.40.0 · SQLCipher 4.20.0 / SQLite 3.54.1 · Wasmtime 51.0.0 · Strawberry Perl 5.42.3 · React 19 · Vite 8 · TypeScript 6 · Radix primitives (lockfile-pinned).
+
+## Open procurement item
+Code-signing certificates NOT yet ordered. Windows Authenticode EV, org validation lead time in weeks.
+
+
