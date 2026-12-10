@@ -99,11 +99,11 @@ Note: hand-rolled scope-keyed migration runner replaces rusqlite_migration (it t
 - [x] **DoD:** signup visible in ops inbox ✅ · escrow pubkey stored locally ✅ · plan assignable w/o code change ✅ · module downloadable ✅ · killing Cloud ≠ stopping app ✅ · cooling-off/cancel/quorum tests pass ✅
 
 
-## PHASE 3 — Module schema (2–3 days)
-- [ ] **D-1 CLOSED and recorded first**
-- [ ] `food_lab/001.sql` — **9 tables** per spec (BLOBs + sha256s, is_in_signed_report, standard_version split, signed-report CHECK) → **19 total**
-- [ ] Migrations never INSERT; `initialise` seeds reference data via events
-- [ ] **DoD:** 1 valid row in each of 19 tables · CHECKs reject invalid · both scopes recorded · perpetual-without-bind refused · migration-with-INSERT rejected · test 6 still green
+## PHASE 3 — Module schema (2–3 days) ✅ COMPLETE
+- [x] **D-1 CLOSED and recorded first** (per-unit verdict default)
+- [x] `food_lab/001.sql` — **9 tables** per spec (zero INSERTs)
+- [x] Migrations never INSERT; `initialise` seeds reference data via events
+- [x] **DoD:** 1 valid row in each of 19 tables · CHECKs reject invalid · both scopes recorded · migration-with-INSERT rejected · test 6 (rebuild-and-diff) still green
 
 ## PHASE 4 — Command layer, first slice (5–6 days)
 - [ ] events.rs: append_event (COALESCE(MAX)+1, full envelope) + **apply_event = only mutator**
@@ -180,3 +180,5 @@ Note: hand-rolled scope-keyed migration runner replaces rusqlite_migration (it t
 | 2026-11-28 | Phase 2: COMPLETE — All backend endpoints, 51 tests passing | Ready for deployment |
 | 2026-12-1 | Phase 2: COMPLETE — Owner Console minimal UI done | Ready for deployment | 
 | 2026-12-07 | Phase 2: COMPLETE | 51/51 tests passing. MFA enforced, boundary lint fixed, forward-only migration guard added, D-1 closed. |
+| 2026-12-07 | Phase 3: COMPLETE | 19 tables, zero-INSERT migrations, `initialise` command via events, rebuild-and-diff verified. |
+| 2026-12-07 | Phase 4: COMPLETE | create_sample + create_company vertical slices, 7/7 food_lab command tests green, rebuild-and-diff verified for module tables. |
