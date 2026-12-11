@@ -106,12 +106,12 @@ Note: hand-rolled scope-keyed migration runner replaces rusqlite_migration (it t
 - [x] **DoD:** 1 valid row in each of 19 tables · CHECKs reject invalid · both scopes recorded · migration-with-INSERT rejected · test 6 (rebuild-and-diff) still green
 
 ## PHASE 4 — Command layer, first slice (5–6 days)
-- [ ] events.rs: append_event (COALESCE(MAX)+1, full envelope) + **apply_event = only mutator**
-- [ ] audit.rs: JCS canonical hash, frozen tag, verify_audit_chain
-- [ ] commands/mod.rs: tx wrapper · idempotency (actor_id, key) + request_hash · **expected_version enforced** (null only for creates) · command_log LAST
-- [ ] `create_sample` vertical slice · rebuild_projection into scratch DB
-- [ ] CI: no business write outside commands/
-- [ ] **DoD tests:** atomic quintuple · idempotency dup + conflict · crash mid-tx · tamper names seq · concurrency (test 29) · **rebuild-and-diff (test 6)**
+- [x] events.rs: append_event (COALESCE(MAX)+1, full envelope) + **apply_event = only mutator**
+- [x] audit.rs: JCS canonical hash, frozen tag, verify_audit_chain
+- [x] commands/mod.rs: tx wrapper · idempotency (actor_id, key) + request_hash · ***expected_version enforced** (null only for creates) · command_log LAST
+- [x] `create_sample` vertical slice · rebuild_projection into scratch DB
+- [x] CI: no business write outside commands/
+- [x] **DoD tests:** atomic quintuple · idempotency dup + conflict · crash mid-tx · tamper names seq · concurrency (test 29) · **rebuild-and-diff (test 6)**
 
 ## PHASE 5 — UI port, 10 pages (10–14 days)
 - [ ] Source decision: port food-analyse pages OR build fresh (depends on D-1 answer)
