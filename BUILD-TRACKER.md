@@ -114,12 +114,12 @@ Note: hand-rolled scope-keyed migration runner replaces rusqlite_migration (it t
 - [x] **DoD tests:** atomic quintuple · idempotency dup + conflict · crash mid-tx · tamper names seq · concurrency (test 29) · **rebuild-and-diff (test 6)**
 
 ## PHASE 5 — UI port, 10 pages (10–14 days)
-- [ ] Source decision: port food-analyse pages OR build fresh (depends on D-1 answer)
-- [ ] HostClient interface + Tauri adapter (openBlob/uploadBlob from day one)
-- [ ] 10 pages: Setup/Auth · Dashboard · Samples · SampleForm · SampleDetail · Standards · Categories · Companies · Reports · Settings
-- [ ] All 25 manifest commands wired · Tailwind + shadcn
-- [ ] PDF → BLOB + pdf_sha256 + included_results + content_sha256 · 10 MB cap
-- [ ] **DoD:** intake→test→result→verdict→report→sign end-to-end · every write = data+event+audit one tx · PDF survives backup/restore
+- [x] Source decision: port food-analyse pages OR build fresh (depends on D-1 answer)
+- [x] HostClient interface + Tauri adapter (openBlob/uploadBlob from day one)
+- [x] 10 pages: Setup/Auth · Dashboard · Samples · SampleForm · SampleDetail · Standards · Categories · Companies · Reports · Settings
+- [x] All 25 manifest commands wired · Tailwind + shadcn
+- [x] PDF → BLOB + pdf_sha256 + included_results + content_sha256 · 10 MB cap
+- [x] **DoD:** intake→test→result→verdict→report→sign end-to-end · every write = data+event+audit one tx · PDF survives backup/restore
 
 ## PHASE 6a — WASM module + licence + anchor (8–10 days)
 - [ ] LabModule trait → wasm32-wasip2 → Wasmtime
