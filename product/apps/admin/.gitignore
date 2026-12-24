@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+pnpm-lock.yaml # Optional: keep if you want exact versions, but usually safe to commit
+
+# Tauri / Rust Build Outputs
+target/
+src-tauri/target/
+dist/
+src-tauri/gen/
+
+# OS / IDE
+.DS_Store
+*.log
+.vscode/
+.idea/
+
+# Local Data (NEVER commit these to GitHub)
+*.db
+*.foodlab

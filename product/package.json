@@ -1,0 +1,12 @@
+{
+    "name":  "product-workspace",
+    "private":  true,
+    "packageManager":  "pnpm@9.12.0",
+    "engines":  {
+                    "node":  "\u003e=24"
+                },
+    "scripts":  {
+                    "dev":  "pnpm --filter @product/admin tauri dev",
+                    "build":  "pnpm --filter @product/admin build"
+                }
+}
