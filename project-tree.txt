@@ -1,0 +1,107 @@
+﻿PROJECT TREE: C:\Users\user\Desktop\softworker
+
++-- cloud/
+|   +-- node_modules/  [skipped]
+|   +-- src/
+|   |   +-- index.ts  (1,7 KB)
+|   +-- .env  (0,2 KB)
+|   +-- .env.example  (0,2 KB)
+|   +-- .gitignore  (0,0 KB)
+|   +-- cloud.db  (24,0 KB)
+|   +-- dev.sh  (0,4 KB)
+|   +-- docker-compose.dev.yml  (0,8 KB)
+|   +-- package.json  (0,5 KB)
+|   +-- tsconfig.json  (0,3 KB)
++-- node_modules/  [skipped]
++-- product/
+|   +-- apps/
+|       +-- admin/
+|           +-- .vscode/
+|           |   +-- extensions.json  (0,1 KB)
+|           +-- node_modules/  [skipped]
+|           +-- public/
+|           |   +-- tauri.svg  (2,5 KB)
+|           |   +-- vite.svg  (1,5 KB)
+|           +-- src/
+|           |   +-- assets/
+|           |   |   +-- react.svg  (4,0 KB)
+|           |   +-- App.css  (1,8 KB)
+|           |   +-- App.tsx  (14,6 KB)
+|           |   +-- main.tsx  (0,2 KB)
+|           |   +-- vite-env.d.ts  (0,0 KB)
+|           +-- src-tauri/
+|           |   +-- capabilities/
+|           |   |   +-- default.json  (0,2 KB)
+|           |   +-- gen/
+|           |   |   +-- schemas/
+|           |   |       +-- acl-manifests.json  (68,6 KB)
+|           |   |       +-- capabilities.json  (0,2 KB)
+|           |   |       +-- desktop-schema.json  (127,3 KB)
+|           |   |       +-- windows-schema.json  (127,3 KB)
+|           |   +-- icons/
+|           |   |   +-- 128x128.png  (1,6 KB)
+|           |   |   +-- 128x128@2x.png  (2,8 KB)
+|           |   |   +-- 32x32.png  (0,6 KB)
+|           |   |   +-- icon.icns  (96,1 KB)
+|           |   |   +-- icon.ico  (36,8 KB)
+|           |   |   +-- icon.png  (5,5 KB)
+|           |   |   +-- Square107x107Logo.png  (1,3 KB)
+|           |   |   +-- Square142x142Logo.png  (1,7 KB)
+|           |   |   +-- Square150x150Logo.png  (1,7 KB)
+|           |   |   +-- Square284x284Logo.png  (3,0 KB)
+|           |   |   +-- Square30x30Logo.png  (0,5 KB)
+|           |   |   +-- Square310x310Logo.png  (3,4 KB)
+|           |   |   +-- Square44x44Logo.png  (0,8 KB)
+|           |   |   +-- Square71x71Logo.png  (1,0 KB)
+|           |   |   +-- Square89x89Logo.png  (1,2 KB)
+|           |   |   +-- StoreLogo.png  (0,8 KB)
+|           |   +-- migrations/
+|           |   |   +-- 001_initial.sql  (10,2 KB)
+|           |   +-- src/
+|           |   |   +-- lib.rs  (13,4 KB)
+|           |   |   +-- main.rs  (0,2 KB)
+|           |   +-- target/  [skipped]
+|           |   +-- .gitignore  (0,2 KB)
+|           |   +-- build.rs  (0,0 KB)
+|           |   +-- Cargo.lock  (137,8 KB)
+|           |   +-- Cargo.toml  (1,3 KB)
+|           |   +-- tauri.conf.json  (0,4 KB)
+|           +-- .gitignore  (0,3 KB)
+|           +-- index.html  (0,4 KB)
+|           +-- package.json  (0,6 KB)
+|           +-- README.md  (0,4 KB)
+|           +-- tsconfig.json  (0,6 KB)
+|           +-- tsconfig.node.json  (0,2 KB)
+|           +-- vite.config.ts  (0,9 KB)
++-- scripts/
+|   +-- phase0-accept.sh  (1,0 KB)
++-- package.json  (0,3 KB)
++-- pnpm-lock.yaml  (37,0 KB)
++-- pnpm-workspace.yaml  (0,1 KB)
+
+=== KEY CONFIG FILES ===
+cloud\.env.example
+cloud\package.json
+cloud\tsconfig.json
+product\apps\admin\src-tauri\Cargo.toml
+product\apps\admin\src-tauri\tauri.conf.json
+product\apps\admin\package.json
+product\apps\admin\tsconfig.json
+product\apps\admin\vite.config.ts
+package.json
+pnpm-workspace.yaml
+
+=== SUMMARY ===
+Files listed: 57
+.png       14
+.json      13
+.rs        3
+.ts        3
+.svg       3
+.gitignore 3
+.sh        2
+.tsx       2
+.yaml      2
+.example   1
+.icns      1
+.ico       1

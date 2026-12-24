@@ -1,12 +1,40 @@
-﻿node_modules/
+﻿# ==========================================
+# Dependencies
+# ==========================================
+node_modules/
+**/node_modules/
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+
+# ==========================================
+# Rust / Tauri Build Outputs
+# ==========================================
 target/
+**/target/
 dist/
-.env
+**/dist/
+src-tauri/gen/
+**/src-tauri/gen/
+
+# ==========================================
+# Local Data & Secrets (NEVER COMMIT THESE)
+# ==========================================
 *.db
-*.db-wal
-*.db-shm
-project-tree.txt
-files-dump.txt
-product/
-platform-cloud/
-internal-infra/
+*.sqlite
+*.sqlite3
+*.foodlab
+.env
+.env.local
+.env.*.local
+
+# ==========================================
+# OS & IDE
+# ==========================================
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
+*.swp
+*.swo
