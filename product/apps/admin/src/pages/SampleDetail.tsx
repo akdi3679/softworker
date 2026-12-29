@@ -43,7 +43,6 @@ type Result = {
 const card: CSSProperties = { background: "#fff", border: "1px solid #e2e8f0", borderRadius: 10, padding: 16 };
 const input: CSSProperties = { padding: "9px 10px", borderRadius: 6, border: "1px solid #cbd5e1", fontSize: 14, width: "100%", boxSizing: "border-box" };
 const btn: CSSProperties = { padding: "10px 16px", borderRadius: 6, border: "none", cursor: "pointer", fontWeight: 600, fontSize: 14, background: "#0f62fe", color: "#fff" };
-const label: CSSProperties = { fontSize: 12, color: "#64748b", fontWeight: 600, letterSpacing: 0.4 };
 const sectionTitle: CSSProperties = { fontSize: 14, fontWeight: 700, color: "#0f172a", marginTop: 12, marginBottom: 8, borderBottom: "1px solid #e2e8f0", paddingBottom: 4 };
 
 const verdictColor = (v: string) => {

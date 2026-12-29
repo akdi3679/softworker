@@ -121,11 +121,33 @@ where
         }
     }
 
-    // 3. Pure production of drafts + result.
+       // 3. Pure production of drafts + result.
     let (drafts, result) = produce(&tx, &req, now)?;
     if drafts.is_empty() {
         return Err("ValidationError: a command must emit at least one event".into());
     }
+
+    // Host-stamped project attribution. The project DB knows its own id;
+    // a producer cannot forge it. Bare test DBs (no project_meta) fall back
+    // to the draft's own value.
+    let host_project_id: Option<String> = {
+        let has_meta: bool = tx
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_meta'",
+                [],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(false);
+        if has_meta {
+            tx.query_row("SELECT project_id FROM project_meta LIMIT 1", [], |r| r.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?
+        } else {
+            None
+        }
+    };
 
     // 4. Per event: append -> apply -> audit -> outbox.
     let tx_id = uuid::Uuid::now_v7().to_string();
@@ -134,7 +156,9 @@ where
         draft.tx_id = tx_id.clone();
         draft.idempotency_key = req.idempotency_key.clone();
         draft.actor_id = req.actor_id.clone();
-
+        if let Some(pid) = &host_project_id {
+            draft.project_id = pid.clone();
+        }
         let ev = events::append_event(&tx, draft, now)?;
         events::apply_event(&tx, &ev)?;
 

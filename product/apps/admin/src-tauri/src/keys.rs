@@ -95,7 +95,11 @@ pub fn device_encryption_pubkey(ks: &dyn KeyStore) -> Result<String, String> {
     let secret = StaticSecret::from(*k);
     Ok(hex::encode(XPub::from(&secret).to_bytes()))
 }
-
+/// Retrieves the device's X25519 StaticSecret for decrypting wrapped Content Keys.
+pub fn device_encryption_secret(ks: &dyn KeyStore) -> Result<StaticSecret, String> {
+    let k = get_or_create_key(ks, K_ENCRYPTION)?;
+    Ok(StaticSecret::from(*k))
+}
 pub fn admin_state_key(ks: &dyn KeyStore) -> Result<Zeroizing<[u8; 32]>, String> {
     get_or_create_key(ks, K_ADMIN_STATE)
 }
@@ -322,6 +326,20 @@ mod tests {
         set_admin_state_revision_mirror(&ks, 7).unwrap();
         assert_eq!(admin_state_revision_mirror(&ks).unwrap(), 7);
     }
+    #[test]
+fn signing_private_key_reads_the_entry_pubkey_creates() {
+    let ks = MemKeyStore::default();
+    let pubkey = device_signing_pubkey(&ks).unwrap();        // creates K_SIGNING
+    let priv_hex = device_signing_private_key(&ks).unwrap(); // must read the SAME entry
+    assert_eq!(priv_hex.len(), 64);
+    let mut b = [0u8; 32];
+    b.copy_from_slice(&hex::decode(&priv_hex).unwrap());
+    assert_eq!(
+        hex::encode(SigningKey::from_bytes(&b).verifying_key().to_bytes()),
+        pubkey,
+        "private key must pair with the published public key"
+    );
+}
 }
 /// Read the admin_state key only if it already exists. Never creates.
 /// The open logic must distinguish absent from present — get_or_create_key
@@ -361,7 +379,6 @@ pub fn project_master_key_existing(
     }
 }
 pub fn device_signing_private_key(ks: &dyn KeyStore) -> Result<String, String> {
-    ks.get("device_private_key.com.foodlab.admin")
-        .map_err(|e| e.to_string())?
+    ks.get(K_SIGNING)?
         .ok_or_else(|| "KeychainError: device private key not found".to_string())
 }

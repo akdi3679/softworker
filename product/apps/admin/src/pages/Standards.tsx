@@ -22,6 +22,7 @@ type Standard = {
   reference_source: string | null;
   notes: string | null;
   is_active: number;
+  version: number;
   created_at: string;
 };
 
@@ -34,7 +35,7 @@ export default function Standards() {
   const [standards, setStandards] = useState<Standard[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [parameters, setParameters] = useState<Parameter[]>([]);
-   const [form, setForm] = useState({
+  const [form, setForm] = useState({
     category_id: "",
     parameter_id: "",
     standard_version: 1,
@@ -83,7 +84,7 @@ export default function Standards() {
     }
 
     try {
-           await invoke("food_lab_create_standard", {
+      await invoke("food_lab_create_standard", {
         categoryId: form.category_id,
         parameterId: form.parameter_id,
         standardVersion: form.standard_version,
@@ -97,7 +98,7 @@ export default function Standards() {
         referenceSource: form.reference_source || null,
         notes: form.notes || null,
       });
-           setForm({
+      setForm({
         category_id: "",
         parameter_id: "",
         standard_version: 1,
@@ -233,7 +234,18 @@ export default function Standards() {
           
           <div>
             <div style={{ ...label, marginBottom: 4 }}>c (Max Allowable over m)</div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <input
+              style={input}
+              type="number"
+              min="0"
+              placeholder="e.g., 2"
+              value={form.c_max}
+              onChange={(e) => setForm({ ...form, c_max: e.target.value })}
+            />
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
           <input
             style={input}
             placeholder="Expected result (e.g., Absent, Detected)"
@@ -261,16 +273,6 @@ export default function Standards() {
           value={form.notes}
           onChange={(e) => setForm({ ...form, notes: e.target.value })}
         />
-            <input
-              style={input}
-              type="number"
-              min="0"
-              placeholder="e.g., 2"
-              value={form.c_max}
-              onChange={(e) => setForm({ ...form, c_max: e.target.value })}
-            />
-          </div>
-        </div>
 
         <button style={btn} disabled={busy}>
           {busy ? "Creating..." : "Create Standard"}
@@ -314,7 +316,8 @@ export default function Standards() {
                       {s.m_upper && <span><strong>M:</strong> {s.m_upper} {s.unit} </span>}
                       {s.n_samples !== null && <span><strong>n:</strong> {s.n_samples} </span>}
                       {s.c_max !== null && <span><strong>c:</strong> {s.c_max}</span>}
-                                          {s.expected_result && (
+                    </div>
+                    {s.expected_result && (
                       <div style={{ fontSize: 13, color: "#475569", marginTop: 4 }}>
                         <strong>Expected:</strong> {s.expected_result}
                       </div>
@@ -334,23 +337,22 @@ export default function Standards() {
                         📝 {s.notes}
                       </div>
                     )}
-                    </div>
                     <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 6 }}>
                       Created: {new Date(s.created_at).toLocaleDateString()}
                       {s.is_active === 0 && <span style={{ color: "#b91c1c", marginLeft: 8 }}>• Inactive</span>}
                     </div>
-                   <button 
-    style={{ background: "none", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: 4, padding: "4px 8px", fontSize: 12, cursor: "pointer" }}
-    onClick={async () => {
-      if (window.confirm(`Deactivate ${c.name}? It will be hidden from the list.`)) {
-        await invoke("food_lab_deactivate_standard", { id: c.id, version: c.version || 1 });
-        await loadCompanies();
-      }
-    }}
-  >
-    Deactivate
-  </button>
                   </div>
+                  <button 
+                    style={{ background: "none", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: 4, padding: "4px 8px", fontSize: 12, cursor: "pointer", marginTop: 4 }}
+                    onClick={async () => {
+                      if (window.confirm(`Deactivate this standard? It will be hidden from the list.`)) {
+                        await invoke("food_lab_deactivate_standard", { id: s.id, version: s.version || 1 });
+                        await loadData();
+                      }
+                    }}
+                  >
+                    Deactivate
+                  </button>
                 </div>
               </div>
             ))}

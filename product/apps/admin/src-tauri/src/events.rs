@@ -8,7 +8,7 @@
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
+use base64::Engine;
 use crate::schema;
 
 /// module_version for platform events: the host core version (ADR-006).
@@ -178,6 +178,81 @@ pub fn apply_event(conn: &Connection, ev: &Event) -> Result<(), String> {
                 ],
             ).map_err(|e| e.to_string())?;
         }
+        ("food-lab", "report.signed") => {
+    let report_id = s(&p, "id")?;
+    let included_results: Vec<String> = serde_json::from_str(
+        p["included_results"].as_str().unwrap_or("[]")
+    ).unwrap_or_default();
+    
+    // Update the report
+    conn.execute(
+        "UPDATE mod_food_lab_reports SET status = 'signed', signed_by = ?1, signed_at = ?2, version = ?3, updated_at = ?4 WHERE id = ?5",
+        rusqlite::params![
+            s(&p, "signed_by")?,
+            s(&p, "signed_at")?,
+            p["version"].as_i64().unwrap_or(1),
+            s(&p, "updated_at")?,
+            report_id,
+        ],
+    ).map_err(|e| e.to_string())?;
+    
+    // Set is_in_signed_report = 1 for all included results
+    for result_id in &included_results {
+        conn.execute(
+            "UPDATE mod_food_lab_results SET is_in_signed_report = 1 WHERE id = ?1",
+            [result_id],
+        ).map_err(|e| e.to_string())?;
+    }
+}
+("food-lab", "report.pdf_generated") => {
+    let pdf_base64 = s(&p, "pdf_blob")?;
+    let pdf_bytes = base64::engine::general_purpose::STANDARD
+        .decode(&pdf_base64)
+        .map_err(|e| format!("Invalid base64 PDF: {}", e))?;
+    
+    conn.execute(
+        "UPDATE mod_food_lab_reports SET pdf_blob = ?1, pdf_sha256 = ?2, content_sha256 = ?3, version = ?4, updated_at = ?5 WHERE id = ?6",
+        rusqlite::params![
+            pdf_bytes,
+            s(&p, "pdf_sha256")?,
+            s(&p, "content_sha256")?,
+            p["version"].as_i64().unwrap_or(1),
+            s(&p, "updated_at")?,
+            s(&p, "id")?,
+        ],
+    ).map_err(|e| e.to_string())?;
+}
+("food-lab", "report.locked") => {
+    conn.execute(
+        "UPDATE mod_food_lab_reports SET is_locked = ?1, locked_by = ?2, locked_at = ?3, version = ?4, updated_at = ?5 WHERE id = ?6",
+        rusqlite::params![
+            p["is_locked"].as_i64().unwrap_or(1),
+            s(&p, "locked_by")?,
+            s(&p, "locked_at")?,
+            p["version"].as_i64().unwrap_or(1),
+            s(&p, "updated_at")?,
+            s(&p, "id")?,
+        ],
+    ).map_err(|e| e.to_string())?;
+}
+("food-lab", "patch.applied") => {
+    if p["patch_type"].as_str() == Some("recompute_derived") {
+        let operations = p["operations"].as_array()
+            .ok_or("patch.applied: operations must be an array")?;
+        
+        for op in operations {
+            let result_id = op["result_id"].as_str()
+                .ok_or("patch.applied: missing result_id")?;
+            let new_verdict = op["new_verdict"].as_str()
+                .ok_or("patch.applied: missing new_verdict")?;
+            
+            conn.execute(
+                "UPDATE mod_food_lab_results SET verdict = ?1, updated_at = ?2 WHERE id = ?3",
+                rusqlite::params![new_verdict, s(&p, "applied_at")?, result_id],
+            ).map_err(|e| e.to_string())?;
+        }
+    }
+}
         ("food-lab", "parameter.created") => {
             conn.execute(
                 "INSERT INTO mod_food_lab_parameters (id, name, code, unit, value_type, is_active, version, created_at, updated_at)
@@ -248,10 +323,10 @@ pub fn apply_event(conn: &Connection, ev: &Event) -> Result<(), String> {
                 ],
             ).map_err(|e| e.to_string())?;
         }
-              ("food-lab", "result.recorded") => {
+                      ("food-lab", "result.recorded") => {
             conn.execute(
-                "INSERT INTO mod_food_lab_results (id, sample_id, parameter_id, result_value, result_type, limit_snapshot, method_used, analyst_note, verdict, analyzed_by, analyzed_at, version, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT INTO mod_food_lab_results (id, sample_id, parameter_id, result_value, result_type, limit_snapshot, method_used, analyst_note, verdict, analyzed_by, analyzed_at, supersedes_result_id, rule_version, is_active, version, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 rusqlite::params![
                     s(&p, "id")?,
                     s(&p, "sample_id")?,
@@ -264,6 +339,9 @@ pub fn apply_event(conn: &Connection, ev: &Event) -> Result<(), String> {
                     s(&p, "verdict")?,
                     s(&p, "analyzed_by")?,
                     s(&p, "analyzed_at")?,
+                    opt_s(&p, "supersedes_result_id"), // <-- ADDED
+                    p.get("rule_version").and_then(|v| v.as_i64()), // <-- ADDED
+                    p.get("is_active").and_then(|v| v.as_i64()).unwrap_or(1),
                     p.get("version").and_then(|v| v.as_i64()).unwrap_or(1),
                     s(&p, "created_at")?,
                     s(&p, "updated_at")?
@@ -356,6 +434,19 @@ pub fn apply_event(conn: &Connection, ev: &Event) -> Result<(), String> {
                 ],
             ).map_err(|e| e.to_string())?;
         }
+        ("food-lab", "sample.status_changed") => {
+    let sample_id = s(&p, "id")?;
+    conn.execute(
+        "UPDATE mod_food_lab_samples SET status = ?1, version = ?2, updated_at = ?3 WHERE id = ?4",
+        rusqlite::params![
+            s(&p, "status")?,
+            p["version"].as_i64().unwrap_or(1),
+            s(&p, "updated_at")?,
+            sample_id,
+        ],
+    ).map_err(|e| e.to_string())?;
+}
+
         // --- Fallback for unknown events ---
         other => return Err(format!("unhandled event: module='{}', type='{}'", other.0, other.1)),
     }
@@ -597,7 +688,7 @@ mod tests {
         schema::food_lab(&live).unwrap();
 
         // 2. Append and apply a food-lab event
-        let mut draft = EventDraft {
+        let  draft = EventDraft {
             event_type: "category.created".into(),
             resource_type: "category".into(),
             resource_id: "cat_1".into(),

@@ -13,6 +13,7 @@ type Company = {
   client_type: string | null;
   registration_number: string | null;
   is_active: number;
+    version: number; 
   created_at: string;
 };
 

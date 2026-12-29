@@ -102,11 +102,13 @@ authRouter.post("/accounts", async (c) => {
       });
     });
   } catch (e: any) {
+    console.error("❌ Signup failed with error:", e);
     const pgCode = e?.cause?.code ?? e?.code;
     if (String(pgCode) === "23505") {
       return c.json({ error: "ConflictError", detail: "email already registered" }, 409);
     }
-    throw e;
+    // Return the actual error message so we know what's broken
+    return c.json({ error: "InternalServerError", detail: e.message || String(e) }, 500);
   }
 
   return c.json({ account_id: id, email, mfa_enrolled: false }, 201);

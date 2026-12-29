@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
+default-run = "admin"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -42,8 +43,12 @@ aes-gcm = "0.10"
 hkdf = "0.13.0"
 base64 = "0.22"
 wasmtime = "27.0" 
-
-
+mime_guess = "2.0.5" 
+reqwest = { version = "0.12", features = ["json"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+dotenvy = "0.15.7"
+open = "5.0"
+ring = "0.17"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

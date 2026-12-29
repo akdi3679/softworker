@@ -54,7 +54,27 @@ const GRACE_PERIOD_DAYS: i64 = 14;
 pub struct LicenseManager<'a> {
     conn: &'a Connection,
 }
+pub enum Action {
+    Read,
+    Write,
+    Backup,
+    Print,
+    Restore, // e.g., corbeille (trash) restore
+    Delete,
+}
 
+impl Action {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Action::Read => "read",
+            Action::Write => "write",
+            Action::Backup => "backup",
+            Action::Print => "print",
+            Action::Restore => "restore",
+            Action::Delete => "delete",
+        }
+    }
+}
 impl<'a> LicenseManager<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Self { conn }
@@ -252,6 +272,30 @@ impl<'a> LicenseManager<'a> {
             Err(e) => Err(LicenseError::Database(e)),
         }
     }
+     pub fn is_action_allowed(
+        &self,
+        module_id: &str,
+        action: Action,
+        now: DateTime<Utc>,
+    ) -> Result<bool, LicenseError> {
+        let status = self.check_status(module_id, now)?;
+        
+        match status {
+            // Active and Refreshable: Full access
+            LicenseStatus::Active | LicenseStatus::Refreshable => Ok(true),
+            
+            // Grace Period: Strict allowlist only
+            LicenseStatus::GracePeriod => {
+                match action {
+                    Action::Read | Action::Backup | Action::Print => Ok(true),
+                    Action::Write | Action::Restore | Action::Delete => Ok(false),
+                }
+            }
+            
+            // Expired: No access at all
+            LicenseStatus::Expired => Ok(false),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -266,7 +310,7 @@ mod tests {
         conn
     }
 
-    #[test]
+        #[test]
     fn test_license_lifecycle() {
         let conn = setup();
         let mgr = LicenseManager::new(&conn);
@@ -274,30 +318,28 @@ mod tests {
         let now = Utc::now();
         let module_id = "test-module";
 
-        // Issue license
+        // 1. Issue license (expires in 30 days)
         mgr.record_issuance(module_id, now).unwrap();
 
         // Check status: should be Active
         let status = mgr.check_status(module_id, now).unwrap();
         assert_eq!(status, LicenseStatus::Active);
-
-        // Check write permission
         assert!(mgr.can_write(module_id, now).unwrap());
 
-        // Move to refresh window (25 days later)
+        // 2. Move to refresh window (25 days later)
         let refresh_time = now + Duration::days(25);
         let status = mgr.check_status(module_id, refresh_time).unwrap();
         assert_eq!(status, LicenseStatus::Refreshable);
 
-        // Refresh license
+        // 3. Refresh license (extends expiry by 30 days from refresh_time, so new expiry is day 55)
         mgr.refresh_license(module_id, refresh_time).unwrap();
 
         // Check status after refresh: should be Active again
         let status = mgr.check_status(module_id, refresh_time).unwrap();
         assert_eq!(status, LicenseStatus::Active);
 
-        // Move to grace period (35 days after original issue, 5 days after refresh)
-        let grace_time = now + Duration::days(35);
+        // 4. Move to grace period (60 days after original issue, which is 5 days after the NEW expiry at day 55)
+        let grace_time = now + Duration::days(60);
         let status = mgr.check_status(module_id, grace_time).unwrap();
         assert_eq!(status, LicenseStatus::GracePeriod);
 
@@ -305,8 +347,8 @@ mod tests {
         assert!(mgr.can_read(module_id, grace_time).unwrap());
         assert!(!mgr.can_write(module_id, grace_time).unwrap());
 
-        // Move past grace period (50 days after original issue)
-        let expired_time = now + Duration::days(50);
+        // 5. Move past grace period (75 days after original issue, which is 20 days after new expiry)
+        let expired_time = now + Duration::days(75);
         let status = mgr.check_status(module_id, expired_time).unwrap();
         assert_eq!(status, LicenseStatus::Expired);
 
@@ -332,5 +374,40 @@ mod tests {
         
         // Should detect clock rollback
         assert!(matches!(result, Err(LicenseError::ClockRollback)));
+    }
+           #[test]
+    fn test_read_only_allowlist() {
+        let conn = setup();
+        let mgr = LicenseManager::new(&conn);
+        
+        let now = Utc::now();
+        let module_id = "test-module";
+
+        // Issue license (expires in 30 days)
+        mgr.record_issuance(module_id, now).unwrap();
+
+        // Move to grace period (35 days later, which is 5 days past the 30-day expiry)
+        let grace_time = now + Duration::days(35);
+        
+        // Verify we are in grace period
+        assert_eq!(mgr.check_status(module_id, grace_time).unwrap(), LicenseStatus::GracePeriod);
+
+        // ✅ ALLOWED: Read, Backup, Print
+        assert!(mgr.is_action_allowed(module_id, Action::Read, grace_time).unwrap());
+        assert!(mgr.is_action_allowed(module_id, Action::Backup, grace_time).unwrap());
+        assert!(mgr.is_action_allowed(module_id, Action::Print, grace_time).unwrap());
+
+        // ❌ BLOCKED: Write, Restore (corbeille), Delete
+        assert!(!mgr.is_action_allowed(module_id, Action::Write, grace_time).unwrap());
+        assert!(!mgr.is_action_allowed(module_id, Action::Restore, grace_time).unwrap());
+        assert!(!mgr.is_action_allowed(module_id, Action::Delete, grace_time).unwrap());
+
+        // Move to fully expired (50 days later, which is 20 days past expiry, beyond the 14-day grace)
+        let expired_time = now + Duration::days(50);
+        
+        // ❌ BLOCKED: Everything, even backup and print
+        assert!(!mgr.is_action_allowed(module_id, Action::Read, expired_time).unwrap());
+        assert!(!mgr.is_action_allowed(module_id, Action::Backup, expired_time).unwrap());
+        assert!(!mgr.is_action_allowed(module_id, Action::Print, expired_time).unwrap());
     }
 }

@@ -7,6 +7,8 @@ pub const PLATFORM_001: &str = include_str!("../migrations/platform/001.sql");
 pub const ADMIN_STATE_001: &str = include_str!("../migrations/admin_state/001.sql");
 pub const FOOD_LAB_001: &str = include_str!("../migrations/food_lab/001.sql"); 
 pub const FOOD_LAB_002: &str = include_str!("../migrations/food_lab/002.sql"); // <-- ADD THIS
+pub const FOOD_LAB_003: &str = include_str!("../migrations/food_lab/003.sql");
+pub const FOOD_LAB_004: &str = include_str!("../migrations/food_lab/004.sql");
 pub fn now_z() -> String { 
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
@@ -60,6 +62,9 @@ pub fn food_lab(conn: &Connection) -> Result<(), String> {
     migrate(conn, "food-lab", &[
         (1, FOOD_LAB_001),
         (2, FOOD_LAB_002), // <-- ADD THIS
+         (3, FOOD_LAB_003),
+                 (4, FOOD_LAB_004),
+
     ])
 }
 #[cfg(test)]
@@ -207,8 +212,9 @@ mod tests {
         // Verify schema_version has both scopes recorded
         let platform_count: i64 = c.query_row("SELECT COUNT(*) FROM schema_version WHERE scope='platform'", [], |r| r.get(0)).unwrap();
         let food_lab_count: i64 = c.query_row("SELECT COUNT(*) FROM schema_version WHERE scope='food-lab'", [], |r| r.get(0)).unwrap();
+       
         assert_eq!(platform_count, 1);
-        assert_eq!(food_lab_count, 1);
+assert_eq!(food_lab_count, 4); // migrations 001, 002, 003
     }
 
     #[test]
@@ -242,7 +248,7 @@ mod tests {
         c.execute("INSERT INTO mod_food_lab_parameters (id, name, code, unit, value_type, is_active, version, created_at, updated_at) VALUES ('p1', 'Param', 'P1', 'mg', 'numeric', 1, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", []).unwrap();
         c.execute("INSERT INTO mod_food_lab_standards (id, category_id, parameter_id, standard_version, version, sampling_plan, is_active, created_at, updated_at) VALUES ('std1', 'cat1', 'p1', 1, 1, 'two_class', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", []).unwrap();
         c.execute("INSERT INTO mod_food_lab_sample_sets (id, set_code, company_id, category_id, units_tested, units_marginal, units_non_compliant, verdict, version, created_at, updated_at) VALUES ('set1', 'SC1', 'c1', 'cat1', 0, 0, 0, 'pending', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", []).unwrap();
-        c.execute("INSERT INTO mod_food_lab_samples (id, sample_code, client_id, category_id, reception_date, priority, status, created_by, version, created_at, updated_at) VALUES ('sam1', 'SAM1', 'c1', 'cat1', '2026-01-01T00:00:00Z', 'normal', 'received', 'a', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", []).unwrap();
+c.execute("INSERT INTO mod_food_lab_samples (id, sample_code, product_name, client_id, category_id, reception_date, priority, status, created_by, version, created_at, updated_at) VALUES ('sam1', 'SAM1', 'Test Product', 'c1', 'cat1', '2026-01-01T00:00:00Z', 'normal', 'received', 'a', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", []).unwrap();
         c.execute("INSERT INTO mod_food_lab_results (id, sample_id, parameter_id, result_type, verdict, limit_snapshot, analyzed_by, analyzed_at, version, created_at, updated_at) VALUES ('res1', 'sam1', 'p1', 'numeric', 'pending', '{}', 'a', '2026-01-01T00:00:00Z', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", []).unwrap();
         c.execute("INSERT INTO mod_food_lab_reports (id, sample_id, report_number, included_results, status, version, created_at, updated_at) VALUES ('rep1', 'sam1', 'R1', '[]', 'draft', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", []).unwrap();
 
@@ -287,6 +293,39 @@ mod tests {
         // Verify the category was created
         let count: i64 = c.query_row("SELECT COUNT(*) FROM mod_food_lab_categories", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 1, "apply_event should be able to create module rows");
+    }
+          #[test]
+    fn verdict_vocabulary_is_enforced_by_triggers() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode([9u8; 32]))).unwrap();
+        platform(&c).unwrap();
+        food_lab(&c).unwrap();
+
+        // This test exercises verdict triggers only. Referential integrity is
+        // covered by other tests; disable FK so rows can be inserted in isolation.
+        c.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+
+        c.execute(
+            "INSERT INTO mod_food_lab_results (id, sample_id, parameter_id, result_type, verdict, limit_snapshot, analyzed_by, analyzed_at, version, created_at, updated_at)
+             VALUES ('r1','s1','p1','numeric','pending','{}','a','2026-01-01T00:00:00Z',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+            [],
+        ).unwrap();
+
+        // allowed vocabulary passes
+        c.execute("UPDATE mod_food_lab_results SET verdict='marginal' WHERE id='r1'", []).unwrap();
+
+        // legacy vocabulary rejected
+        let err = c.execute("UPDATE mod_food_lab_results SET verdict='compliant_marginal' WHERE id='r1'", []).unwrap_err();
+        assert!(err.to_string().contains("invalid result verdict vocabulary"), "{err}");
+
+        // reports guarded too
+        c.execute(
+            "INSERT INTO mod_food_lab_reports (id, sample_id, report_number, included_results, status, version, created_at, updated_at)
+             VALUES ('rep1','s1','R1','[]','draft',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+            [],
+        ).unwrap();
+        let err2 = c.execute("UPDATE mod_food_lab_reports SET overall_verdict='weird' WHERE id='rep1'", []).unwrap_err();
+        assert!(err2.to_string().contains("invalid report verdict vocabulary"), "{err2}");
     }
 }
 

@@ -13,6 +13,10 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    watch: {
+      // 🛑 PREVENT VITE FROM WATCHING RUST BUILD DIRECTORIES
+      ignored: ["**/src-tauri/target/**", "**/target/**", "**/node_modules/**"],
+    },
   },
   envPrefix: ["VITE_", "TAURI_"],
   build: {

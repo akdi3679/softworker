@@ -20,15 +20,15 @@ pub const DEV_CLOUD_ROOT_PUBKEY_HEX: &str = "00000000000000000000000000000000000
 /// * `sig_device_bind_hex` - Hex-encoded signature of the device binding.
 /// * `sig_license_hex` - Hex-encoded signature of the license.
 /// * `license_expiry_iso` - ISO8601 expiry string (e.g., "2026-12-31T23:59:59Z").
+/// Verifies the 3 required signatures for a WASM module.
 pub fn verify_module_signatures(
     wasm_bytes: &[u8],
     device_pubkey_hex: &str,
-    sig_manifest_hex: &str,
-    sig_device_bind_hex: &str,
-    sig_license_hex: &str,
+    sig_manifest: &[u8],
+    sig_device_bind: &[u8],
+    sig_license: &[u8],
     license_expiry_iso: &str,
 ) -> Result<(), ModuleError> {
-    // 1. Parse the Cloud Root Public Key
     let cloud_pubkey_bytes = hex::decode(DEV_CLOUD_ROOT_PUBKEY_HEX)
         .map_err(|_| ModuleError::SignatureInvalid)?;
     if cloud_pubkey_bytes.len() != 32 {
@@ -39,47 +39,35 @@ pub fn verify_module_signatures(
     let cloud_pubkey = VerifyingKey::from_bytes(&pubkey_array)
         .map_err(|_| ModuleError::SignatureInvalid)?;
 
-    // 2. Compute WASM hash once
     let mut hasher = Sha256::new();
     hasher.update(wasm_bytes);
-    let wasm_hash = hasher.finalize();
-    let wasm_hash_hex = hex::encode(wasm_hash);
+    let wasm_hash_hex = hex::encode(hasher.finalize());
 
-    // 3. Verify Signature 1: Manifest Integrity
-    // Payload: "MANIFEST:<wasm_hash>"
     let manifest_payload = format!("MANIFEST:{}", wasm_hash_hex);
-    verify_ed25519(&cloud_pubkey, manifest_payload.as_bytes(), sig_manifest_hex)?;
+    verify_ed25519(&cloud_pubkey, manifest_payload.as_bytes(), sig_manifest)?;
 
-    // 4. Verify Signature 2: Device Binding
-    // Payload: "DEVICE_BIND:<wasm_hash>:<device_pubkey>"
-    // This ensures the module cannot be copied to another device.
     let bind_payload = format!("DEVICE_BIND:{}:{}", wasm_hash_hex, device_pubkey_hex);
-    verify_ed25519(&cloud_pubkey, bind_payload.as_bytes(), sig_device_bind_hex)?;
+    verify_ed25519(&cloud_pubkey, bind_payload.as_bytes(), sig_device_bind)?;
 
-    // 5. Verify Signature 3: License Validity
-    // Payload: "LICENSE:<wasm_hash>:<expiry>"
-    // This ensures the license TTL/expiry cannot be altered.
     let license_payload = format!("LICENSE:{}:{}", wasm_hash_hex, license_expiry_iso);
-    verify_ed25519(&cloud_pubkey, license_payload.as_bytes(), sig_license_hex)?;
+    verify_ed25519(&cloud_pubkey, license_payload.as_bytes(), sig_license)?;
 
     Ok(())
 }
 
-/// Helper to decode and verify a single Ed25519 signature strictly.
+/// Helper to verify a single Ed25519 signature strictly from raw bytes.
 fn verify_ed25519(
     pubkey: &VerifyingKey,
     message: &[u8],
-    signature_hex: &str,
+    signature_bytes: &[u8],
 ) -> Result<(), ModuleError> {
-    let sig_bytes = hex::decode(signature_hex).map_err(|_| ModuleError::SignatureInvalid)?;
-    if sig_bytes.len() != 64 {
+    if signature_bytes.len() != 64 {
         return Err(ModuleError::SignatureInvalid);
     }
     let mut sig_array = [0u8; 64];
-    sig_array.copy_from_slice(&sig_bytes);
+    sig_array.copy_from_slice(signature_bytes);
     let signature = Signature::from_bytes(&sig_array);
 
-    // Use verify_strict to prevent malleability attacks
     pubkey
         .verify_strict(message, &signature)
         .map_err(|_| ModuleError::SignatureInvalid)
@@ -88,7 +76,7 @@ fn verify_ed25519(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
+    use ed25519_dalek::{SigningKey, Signer};
     use rand::rngs::OsRng;
 
     #[test]
@@ -96,7 +84,7 @@ mod tests {
         // Generate a mock cloud keypair for testing
         let mut csprng = OsRng;
         let cloud_signing_key = SigningKey::generate(&mut csprng);
-        let cloud_pubkey = cloud_signing_key.verifying_key();
+        let _cloud_pubkey = cloud_signing_key.verifying_key();
         
         // Mock device pubkey
         let device_pubkey_hex = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";

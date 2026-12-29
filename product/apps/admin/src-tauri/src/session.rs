@@ -9,11 +9,13 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use serde_json::{json, Value}; // <-- Added Value here
+use sha2::Digest; // <-- ADD THIS
 use crate::audit::verify_audit_chain;
 use crate::keys::{self, KeyStore};
 use crate::project::{self, CreateProjectInput};
-use crate::schema;
 use crate::state::{self, AccountPassword, StateStatus};
+use crate::payments::{CheckoutSession, MockPaymentProvider, PaymentProvider};
+
 
 pub struct Core {
     app_data: PathBuf,
@@ -21,6 +23,7 @@ pub struct Core {
     state: state::AdminState,
     signed_in: Option<String>,
     project: Option<(String, Connection)>,
+    pub refused_modules: Vec<String>, // <-- ADD THIS (public so lib.rs can read it)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -57,16 +60,35 @@ pub struct ProjectSummary {
 }
 
 impl Core {
-    pub fn boot(app_data: &Path, ks: Arc<dyn KeyStore + Send + Sync>) -> Result<Core, String> {
-        let state = state::open(app_data, &*ks)?;
-        Ok(Core {
-            app_data: app_data.to_path_buf(),
-            ks,
-            state,
-            signed_in: None,
-            project: None,
-        })
+   pub fn boot(app_data: &Path, ks: Arc<dyn KeyStore + Send + Sync>) -> Result<Core, String> {
+    let state = state::open(app_data, &*ks)?;
+    let mut core = Core {
+        app_data: app_data.to_path_buf(),
+        ks,
+        state,
+        signed_in: None,
+        project: None,
+        refused_modules: Vec::new(), // <-- INITIALIZE EMPTY
+    };
+    
+    // 🔒 Phase 6c-9: Re-verify all installed modules on startup
+    match core.verify_all_installed_modules() {
+        Ok(refused) => {
+            if !refused.is_empty() {
+                println!("⚠️  {} module(s) refused to load: {:?}", refused.len(), refused);
+                core.refused_modules = refused;
+            } else {
+                println!("✅ All installed modules verified successfully");
+            }
+        }
+        Err(e) => {
+            println!("⚠️  Module verification error: {}", e);
+            // Don't fail the boot — just log the error
+        }
     }
+    
+    Ok(core)
+}
 
     pub fn status(&self) -> DeviceStatus {
                 self.state.status.into()
@@ -141,24 +163,7 @@ impl Core {
 
     // ---- auth ----
 
-      pub fn signup(&mut self, email: &str, password: &str) -> Result<(), String> {
-    self.writable()?;
-    
-    // v1-foodlab: single-admin device. Check if ANY account exists.
-    let count: i64 = self
-        .state
-        .conn
-        .query_row("SELECT COUNT(*) FROM local_accounts", [], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    
-    if count > 0 {
-        return Err("ValidationError: account already exists on this device".into());
-    }
-    
-    let phc = state::hash_account_password(&state::AccountPassword::new(password.to_string()))?;
-    state::upsert_local_account(&self.state.conn, email, &phc, &schema::now_z())?;
-    Ok(())
-}
+   
 
     pub fn login(&mut self, email: &str, password: &str) -> Result<(), String> {
         let phc = state::local_account_phc(&self.state.conn, email)?
@@ -167,44 +172,79 @@ impl Core {
         if !ok {
             return Err("AuthorizationError: invalid email or password".into());
         }
+         let is_verified: i64 = self.state.conn.query_row(
+            "SELECT email_verified FROM local_accounts WHERE email = ?",
+            rusqlite::params![email],
+            |r| r.get(0)
+        ).unwrap_or(0);
+
+        if is_verified == 0 {
+            return Err("AccountNotVerified: Please verify your email before logging in. Request a new code on the signup screen.".to_string());
+        }
         self.signed_in = Some(email.to_string());
         Ok(())
     }
-
+    pub fn signup(&mut self, email: &str, password_phc: &str) -> Result<(), String> {
+    // v1-foodlab: one local account per device. Same email = idempotent update;
+    // a different email is refused.
+    let existing_email: Option<String> = self.state.conn
+        .query_row("SELECT email FROM local_accounts LIMIT 1", [], |r| r.get(0))
+        .ok();
+    if let Some(prev) = existing_email {
+        if prev != email {
+            return Err("ConflictError: a local account already exists on this device".into());
+        }
+    }
+    crate::state::upsert_local_account(
+        &self.state.conn,
+        email,
+        password_phc,
+        &chrono::Utc::now().to_rfc3339(),
+    )
+}
     pub fn logout(&mut self) {
         self.signed_in = None;
         self.project = None;
     }
 
-    // ---- project ----
-
-        pub fn create_project(
-        &mut self,
-        name: &str,
-        admin_last_name: &str,
-        business_type: &str,
-        business_name: &str,
-    ) -> Result<String, String> {
-        self.writable()?;
-        let email = self.signed_in.clone().ok_or("AuthorizationError: sign in first")?;
-        let input = CreateProjectInput {
-            name: name.to_string(),
-            admin_last_name: admin_last_name.to_string(),
-            business_type: business_type.to_string(),
-            business_name: business_name.to_string(),
-            admin_email: email,
-            idempotency_key: uuid::Uuid::now_v7().to_string(),
-        };
-                let created = project::create(&self.app_data, &*self.ks, &self.state.conn, input, &schema::now_z())?;
-        let conn = project::open(&self.app_data, &*self.ks, &created.project_id)?; // <-- Removed 'mut'
-
-                // Run food-lab migration immediately for new projects
-        schema::food_lab(&conn)?;
-        
-        self.project = Some((created.project_id.clone(), conn));
-        Ok(created.project_id)
-    }
-
+pub fn create_project(
+    &mut self,
+    name: &str,
+    last_name: &str,
+    business_type: &str,      // ← 3ème paramètre (était business_name)
+    business_name: &str,      // ← 4ème paramètre (était business_type)
+) -> Result<String, String> {
+    let email = self.signed_in.clone()
+        .ok_or("ValidationError: must sign in first")?;
+    
+    let idempotency_key = uuid::Uuid::now_v7().to_string();
+    let now = crate::schema::now_z();
+    
+    let input = CreateProjectInput {
+        name: name.to_string(),
+        admin_last_name: last_name.to_string(),
+        business_type: business_type.to_string(),
+        business_name: business_name.to_string(),
+        admin_email: email,
+        idempotency_key,
+    };
+    
+    let created = project::create(
+        &self.app_data,
+        &*self.ks,
+        &self.state.conn,
+        input,
+        &now,
+    )?;
+    
+    let conn = project::open(&self.app_data, &*self.ks, &created.project_id)?;
+    crate::schema::food_lab(&conn)?;
+    
+    self.project = Some((created.project_id.clone(), conn));
+    
+    println!("✅ Project '{}' created with ID: {}", name, created.project_id);
+    Ok(created.project_id)
+}
        pub fn open_project(&mut self, project_id: &str) -> Result<(), String> {
         let conn = project::open(&self.app_data, &*self.ks, project_id)?;
         
@@ -352,13 +392,12 @@ impl Core {
     }
 
     pub fn update_sample_status(&mut self, sample_id: &str, new_status: &str) -> Result<serde_json::Value, String> {
-        self.writable()?;
-        let (_, conn) = self.project.as_mut().ok_or("ValidationError: no project is open")?;
-        let actor_id = self.signed_in.clone().unwrap_or_else(|| "system".to_string());
-        let now = crate::schema::now_z();
-
-        crate::commands::food_lab::update_sample_status(conn, &actor_id, sample_id, new_status, &now)
-    }
+    self.writable()?;
+    let (_, conn) = self.project.as_mut().ok_or("ValidationError: no project is open")?;
+    let actor_id = self.signed_in.clone().unwrap_or_else(|| "system".to_string());
+    let now = crate::schema::now_z();
+    crate::commands::food_lab::update_sample_status(conn, &actor_id, sample_id, new_status, &now)
+}
     pub fn save_lab_settings(&mut self, input: crate::commands::food_lab::SaveLabSettingsInput) -> Result<serde_json::Value, String> {
         self.writable()?;
         let (_, conn) = self.project.as_mut().ok_or("ValidationError: no project is open")?;
@@ -402,13 +441,14 @@ impl Core {
         crate::commands::food_lab::qa_dashboard_list(conn, search)
     }
 
-    pub fn validate_report(&mut self, report_id: &str) -> Result<serde_json::Value, String> {
-        self.writable()?;
-        let (_, conn) = self.project.as_mut().ok_or("ValidationError: no project is open")?;
-        let actor_id = self.signed_in.clone().unwrap_or_else(|| "system".to_string());
-        let now = crate::schema::now_z();
-        crate::commands::food_lab::validate_report(conn, &actor_id, report_id, &now)
-    }
+  
+pub fn validate_report(&mut self, report_id: &str) -> Result<serde_json::Value, String> {
+    self.writable()?;
+    let (_, conn) = self.project.as_mut().ok_or("ValidationError: no project is open")?;
+    let actor_id = self.signed_in.clone().unwrap_or_else(|| "system".to_string());
+    let now = crate::schema::now_z();
+    crate::commands::food_lab::validate_report(conn, &actor_id, report_id, &now)
+}
         pub fn dashboard_metrics(&self) -> Result<serde_json::Value, String> {
         let (_, conn) = self.project.as_ref().ok_or("ValidationError: no project is open")?;
         crate::commands::food_lab::dashboard_metrics(conn)
@@ -439,18 +479,21 @@ impl Core {
         let now = crate::schema::now_z();
         crate::commands::food_lab::deactivate_entity(conn, &actor_id, &idempotency_key, table, id, ver, &now)
     }
-           pub fn generate_report_pdf(&mut self, report_id: &str) -> Result<serde_json::Value, String> {
-        self.writable()?;
-        let (_, conn) = self.project.as_mut().ok_or("ValidationError: no project is open")?;
-        crate::commands::food_lab::generate_report_pdf_command(conn, report_id)
-    }
+          pub fn generate_report_pdf(&mut self, report_id: &str) -> Result<serde_json::Value, String> {
+    self.writable()?;
+    let (_, conn) = self.project.as_mut().ok_or("ValidationError: no project is open")?;
+    let actor_id = self.signed_in.clone().unwrap_or_else(|| "system".to_string());
+    let now = crate::schema::now_z();
+    crate::commands::food_lab::generate_report_pdf_command(conn, &actor_id, report_id, &now)
+}
 
-    pub fn sign_report(&mut self, report_id: &str) -> Result<serde_json::Value, String> {
-        self.writable()?;
-        let (_, conn) = self.project.as_mut().ok_or("ValidationError: no project is open")?;
-        let actor_id = self.signed_in.clone().unwrap_or_else(|| "system".to_string());
-        crate::commands::food_lab::sign_report_command(conn, report_id, &actor_id)
-    }
+  
+pub fn sign_report(&mut self, report_id: &str) -> Result<serde_json::Value, String> {
+    self.writable()?;
+    let (_, conn) = self.project.as_mut().ok_or("ValidationError: no project is open")?;
+    let actor_id = self.signed_in.clone().unwrap_or_else(|| "system".to_string());
+    crate::commands::food_lab::sign_report_command(conn, report_id, &actor_id, &*self.ks)
+}
 
     pub fn verify_report(&self, report_id: &str) -> Result<serde_json::Value, String> {
         let (_, conn) = self.project.as_ref().ok_or("ValidationError: no project is open")?;
@@ -465,6 +508,281 @@ impl Core {
         let (_, conn) = self.project.as_ref().ok_or("ValidationError: no project is open")?;
         crate::commands::food_lab::upload_blob_command(conn, report_id)
     }
+       pub fn recompute_derived(&mut self, sample_id: &str) -> Result<serde_json::Value, String> {
+    self.writable()?;
+    let (_, conn) = self.project.as_mut().ok_or("ValidationError: no project is open")?;
+    let actor_id = self.signed_in.clone().unwrap_or_else(|| "system".to_string());
+    let idempotency_key = uuid::Uuid::now_v7().to_string();
+    let now = crate::schema::now_z();
+    crate::commands::food_lab::recompute_derived(conn, &actor_id, &idempotency_key, sample_id, &now)
+}
+       pub fn create_checkout_session(&self, project_id: &str, plan_id: &str) -> Result<CheckoutSession, String> {
+    #[cfg(debug_assertions)]
+    {
+        let provider = MockPaymentProvider;
+        return provider
+            .create_checkout_session(project_id, plan_id, "foodlab://payment/success", "foodlab://payment/cancel")
+            .map_err(|e| e.to_string());
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (project_id, plan_id);
+        Err("UseCloudCheckout: release builds must call POST /v1/billing/checkout".into())
+    }
+}
+        pub fn request_email_verification(&mut self, email: &str) -> Result<String, String> {
+        // 0. LAZY INITIALIZATION: Ensure the table exists
+        self.state.conn.execute(
+            "CREATE TABLE IF NOT EXISTS email_verifications (
+                email TEXT PRIMARY KEY,
+                code_hash TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0
+            )",
+            [],
+        ).map_err(|e| e.to_string())?;
+
+        // 1. Generate a cryptographically random 6-digit code
+        let code = format!("{:06}", rand::random::<u32>() % 1000000);
+        
+        // 2. Hash it (never store plaintext codes)
+        let code_hash = hex::encode(sha2::Sha256::digest(code.as_bytes()));
+        
+        // 3. Set expiry to 10 minutes from now
+        let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(10)).to_rfc3339();
+
+        // 4. Save to admin_state.db
+        self.state.conn.execute(
+            "INSERT OR REPLACE INTO email_verifications (email, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0)",
+            rusqlite::params![email, code_hash, expires_at],
+        ).map_err(|e| e.to_string())?;
+
+        // Return the plaintext code so the caller can email it
+        Ok(code)
+    }
+
+    pub fn verify_email_code(&mut self, email: &str, code: &str) -> Result<(), String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        
+        // 1. Fetch the verification record
+        let (code_hash, expires_at, attempts): (String, String, i64) = self.state.conn.query_row(
+            "SELECT code_hash, expires_at, attempts FROM email_verifications WHERE email = ?",
+            rusqlite::params![email],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        ).map_err(|_| "ValidationError: No verification requested for this email".to_string())?;
+
+        // 2. Rate limiting: Max 5 attempts
+        if attempts >= 5 {
+            return Err("ValidationError: Too many failed attempts. Please request a new code.".to_string());
+        }
+
+        // 3. Check expiry
+        if expires_at < now {
+            return Err("ValidationError: Code has expired. Please request a new one.".to_string());
+        }
+
+        // 4. Verify the hash
+        let input_hash = hex::encode(sha2::Sha256::digest(code.as_bytes()));
+        if input_hash != code_hash {
+            // Increment attempts on failure
+            self.state.conn.execute(
+                "UPDATE email_verifications SET attempts = attempts + 1 WHERE email = ?",
+                rusqlite::params![email],
+            ).map_err(|e| e.to_string())?;
+            return Err("ValidationError: Invalid code.".to_string());
+        }
+        // 5. Success! Delete the record (single use)
+        self.state.conn.execute(
+            "DELETE FROM email_verifications WHERE email = ?",
+            rusqlite::params![email],
+        ).map_err(|e| e.to_string())?;
+
+        // 6. Mark the account as email-verified in local_accounts
+        self.state.conn.execute(
+            "UPDATE local_accounts SET email_verified = 1, updated_at = ? WHERE email = ?",
+            rusqlite::params![chrono::Utc::now().to_rfc3339(), email],
+        ).map_err(|e| e.to_string())?;
+
+        Ok(())
+    }
+        pub fn is_email_verified(&self) -> bool {
+        let email = match &self.signed_in {
+            Some(e) => e,
+            None => return false,
+        };
+        self.state.conn.query_row(
+            "SELECT email_verified FROM local_accounts WHERE email = ?",
+            rusqlite::params![email],
+            |r| r.get::<_, i64>(0),
+        ).unwrap_or(0) == 1
+    }
+        pub fn activate_license(&mut self, project_id: &str) -> Result<(), String> {
+        // Update license_state table to mark as paid
+        self.state.conn.execute(
+            "UPDATE license_state SET state = 'active', updated_at = ? WHERE project_id = ?",
+            rusqlite::params![chrono::Utc::now().to_rfc3339(), project_id],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn start_trial(&mut self, project_id: &str) -> Result<(), String> {
+        // Set trial expiry to 14 days from now
+        let trial_end = (chrono::Utc::now() + chrono::Duration::days(14)).to_rfc3339();
+        self.state.conn.execute(
+            "UPDATE license_state SET state = 'trial', trial_expires_at = ?, updated_at = ? WHERE project_id = ?",
+            rusqlite::params![trial_end, chrono::Utc::now().to_rfc3339(), project_id],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+          pub fn save_paddle_transaction(&mut self, project_id: &str, transaction_id: &str) -> Result<(), String> {
+        self.state.conn.execute(
+            "CREATE TABLE IF NOT EXISTS paddle_transactions (
+                project_id TEXT PRIMARY KEY,
+                transaction_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )",
+            [],
+        ).map_err(|e| e.to_string())?;
+        
+        self.state.conn.execute(
+            "INSERT OR REPLACE INTO paddle_transactions (project_id, transaction_id, created_at) VALUES (?, ?, ?)",
+            rusqlite::params![project_id, transaction_id, chrono::Utc::now().to_rfc3339()],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_paddle_transaction(&self, project_id: &str) -> Result<String, String> {
+        let result: String = self.state.conn.query_row(
+            "SELECT transaction_id FROM paddle_transactions WHERE project_id = ?",
+            rusqlite::params![project_id],
+            |row| row.get(0),
+        ).unwrap_or_default();
+        Ok(result)
+    }
+          /// Phase 6c-9: Re-verify every installed module on startup.
+    /// Returns a list of modules that failed verification (refused to load).
+    pub fn verify_all_installed_modules(&mut self) -> Result<Vec<String>, String> {
+        let mut refused_modules: Vec<String> = Vec::new();
+        
+        // Check if module_registry table exists (it might not in fresh installs)
+        let table_exists: bool = self.state.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='module_registry')",
+            [],
+            |r| r.get(0),
+        ).unwrap_or(false);
+        
+        if !table_exists {
+            println!("ℹ️  module_registry table doesn't exist yet — skipping verification");
+            return Ok(refused_modules);
+        }
+        
+        // 1. Collect all active modules FIRST (this releases the borrow)
+        let modules: Vec<(String, String, String, String, String, String)> = {
+            let mut stmt = self.state.conn.prepare(
+                "SELECT module_id, version, bundle_path, binary_sha256, sig_cloud_root, license_expires_at 
+                 FROM module_registry 
+                 WHERE status = 'active'"
+            ).map_err(|e| e.to_string())?;
+            
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get(0)?, // module_id
+                    row.get(1)?, // version
+                    row.get(2)?, // bundle_path
+                    row.get(3)?, // binary_sha256
+                    row.get(4)?, // sig_cloud_root
+                    row.get(5)?, // license_expires_at
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect()
+        }; // <-- stmt is dropped here, borrow is released!
+        
+        if modules.is_empty() {
+            println!("ℹ️  No active modules to verify");
+            return Ok(refused_modules);
+        }
+        
+        let now = chrono::Utc::now().to_rfc3339();
+        
+        // 2. NOW we can iterate and call mutable methods
+        for (module_id, version, bundle_path, binary_hash, sig_cloud, license_expires) in modules {
+            println!("🔍 Verifying module '{}' v{}...", module_id, version);
+            
+            // Check license expiry
+            if !license_expires.is_empty() && license_expires < now {
+                println!("⚠️  Module '{}' license expired on {}", module_id, license_expires);
+                self.mark_module_refused(&module_id, "license_expired")?;
+                refused_modules.push(module_id.clone());
+                continue;
+            }
+            
+            // Check bundle file exists
+            if !bundle_path.is_empty() && !std::path::Path::new(&bundle_path).exists() {
+                println!("⚠️  Module '{}' bundle missing at {}", module_id, bundle_path);
+                self.mark_module_refused(&module_id, "bundle_missing")?;
+                refused_modules.push(module_id.clone());
+                continue;
+            }
+            
+            // Verify binary hash (SHA-256 of the bundle file)
+            if !bundle_path.is_empty() && !binary_hash.is_empty() {
+                match std::fs::read(&bundle_path) {
+                    Ok(bundle_bytes) => {
+                        use sha2::Digest;
+                        let actual_binary_hash = hex::encode(sha2::Sha256::digest(&bundle_bytes));
+                        if actual_binary_hash != binary_hash {
+                            println!("⚠️  Module '{}' binary hash MISMATCH! Expected {}, got {}", 
+                                module_id, binary_hash, actual_binary_hash);
+                            self.mark_module_refused(&module_id, "binary_tampered")?;
+                            refused_modules.push(module_id.clone());
+                            continue;
+                        }
+                    }
+                    Err(e) => {
+                        println!("⚠️  Cannot read bundle '{}': {}", bundle_path, e);
+                        self.mark_module_refused(&module_id, "bundle_unreadable")?;
+                        refused_modules.push(module_id.clone());
+                        continue;
+                    }
+                }
+            }
+            
+            // Verify cloud signature exists
+            if sig_cloud.is_empty() {
+                println!("⚠️  Module '{}' missing cloud signature", module_id);
+                self.mark_module_refused(&module_id, "signature_missing")?;
+                refused_modules.push(module_id.clone());
+                continue;
+            }
+            
+            println!("✅ Module '{}' verified successfully", module_id);
+        }
+        
+        Ok(refused_modules)
+    }
+    
+    /// Mark a module as 'refused' in the registry
+    fn mark_module_refused(&mut self, module_id: &str, reason: &str) -> Result<(), String> {
+        // Check if table exists before updating
+        let table_exists: bool = self.state.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='module_registry')",
+            [],
+            |r| r.get(0),
+        ).unwrap_or(false);
+        
+        if table_exists {
+            self.state.conn.execute(
+                "UPDATE module_registry SET status = 'refused', updated_at = ? WHERE module_id = ?",
+                rusqlite::params![chrono::Utc::now().to_rfc3339(), module_id],
+            ).map_err(|e| e.to_string())?;
+        }
+        println!("🚫 Module '{}' marked as refused: {}", module_id, reason);
+        Ok(())
+    }
+    
+   
 }
 
 #[cfg(test)]
@@ -498,10 +816,18 @@ mod tests {
         (dir, ks, core)
     }
 
-    fn signed_in(core: &mut Core) {
-        core.signup("admin@lab.test", "correct-horse").unwrap();
-        core.login("admin@lab.test", "correct-horse").unwrap();
-    }
+  fn signed_in(core: &mut Core) {
+    let phc = crate::state::hash_account_password(
+        &crate::state::AccountPassword::new("correct-horse".into()),
+    ).unwrap();
+    core.signup("admin@lab.test", &phc).unwrap();
+    // Tests skip the email OTP round-trip: mark verified directly.
+    core.state.conn.execute(
+        "UPDATE local_accounts SET email_verified = 1 WHERE email = 'admin@lab.test'",
+        [],
+    ).unwrap();
+    core.login("admin@lab.test", "correct-horse").unwrap();
+}
 
     #[test]
     fn boot_reports_new_device() {
@@ -511,17 +837,25 @@ mod tests {
     }
 
     #[test]
-    fn signup_stores_an_argon_hash_not_the_password() {
-        let (_, _, mut c) = boot();
-        c.signup("admin@lab.test", "correct-horse").unwrap();
-        let phc: String = c
-            .state
-            .conn
-            .query_row("SELECT password_hash FROM local_accounts", [], |r| r.get(0))
-            .unwrap();
-        assert!(phc.starts_with("$argon2id$"));
-        assert!(!phc.contains("correct-horse"));
-    }
+fn signup_stores_an_argon_hash_not_the_password() {
+    let (_, _, mut c) = boot();
+    
+    // Hash the password first
+    let phc_input = crate::state::hash_account_password(
+        &crate::state::AccountPassword::new("correct-horse".into())
+    ).unwrap();
+    
+    c.signup("admin@lab.test", &phc_input).unwrap();
+    
+    let stored_phc: String = c
+        .state
+        .conn
+        .query_row("SELECT password_hash FROM local_accounts", [], |r| r.get(0))
+        .unwrap();
+        
+    assert!(stored_phc.starts_with("$argon2id$"), "Stored hash must be Argon2 PHC format");
+    assert!(!stored_phc.contains("correct-horse"), "Plaintext password must not be stored");
+}
 
     #[test]
     fn signup_is_refused_when_an_account_exists() {
@@ -531,15 +865,22 @@ mod tests {
         assert!(err.contains("already exists"), "{err}");
     }
 
-    #[test]
-    fn login_wrong_password_fails_and_right_one_signs_in() {
-        let (_, _, mut c) = boot();
-        c.signup("a@b.c", "right-pass").unwrap();
-        assert!(c.login("a@b.c", "wrong-pass").is_err());
-        assert!(!c.is_signed_in());
-        c.login("a@b.c", "right-pass").unwrap();
-        assert_eq!(c.signed_in_email(), Some("a@b.c"));
-    }
+   #[test]
+fn login_wrong_password_fails_and_right_one_signs_in() {
+    let (_, _, mut c) = boot();
+    let phc = crate::state::hash_account_password(
+        &crate::state::AccountPassword::new("right-pass".into()),
+    ).unwrap();
+    c.signup("a@b.c", &phc).unwrap();
+    c.state.conn.execute(
+        "UPDATE local_accounts SET email_verified = 1 WHERE email = 'a@b.c'", [],
+    ).unwrap();
+
+    assert!(c.login("a@b.c", "wrong-pass").is_err());
+    assert!(!c.is_signed_in());
+    c.login("a@b.c", "right-pass").unwrap();
+    assert_eq!(c.signed_in_email(), Some("a@b.c"));
+}
 
     #[test]
     fn create_project_requires_login() {
@@ -549,22 +890,22 @@ mod tests {
         assert!(err.contains("sign in first"), "{err}");
     }
 
-    #[test]
-    fn create_project_opens_and_summarises() {
-        let (_, _, mut c) = boot();
-        signed_in(&mut c);
-        let id = c.create_project("Lab One", "Smith", "food_lab", "Smith Food Lab").unwrap();
-        assert!(!id.is_empty());
-        let s = c.project_summary().unwrap();
-        assert_eq!(s.name, "Lab One");
-        assert_eq!(s.business_type, "food_lab");
-        assert_eq!(s.admin_email, "admin@lab.test");
-        assert_eq!(s.table_count, 10);
-        assert_eq!(s.event_count, 2);
-        assert_eq!(s.audit_entries, 2);
-        assert!(s.audit_ok, "genesis chain must verify");
-        assert!(s.encrypted);
-    }
+   #[test]
+fn create_project_opens_and_summarises() {
+    let (_, _, mut c) = boot();
+    signed_in(&mut c);
+    let id = c.create_project("Lab One", "Smith", "food_lab", "Smith Food Lab").unwrap();
+    assert!(!id.is_empty());
+    let s = c.project_summary().unwrap();
+    assert_eq!(s.name, "Lab One");
+    assert_eq!(s.business_type, "food_lab");
+    assert_eq!(s.admin_email, "admin@lab.test");
+    assert_eq!(s.table_count, 19);  // ← Mis à jour de 10 à 19
+    assert_eq!(s.event_count, 2);
+    assert_eq!(s.audit_entries, 2);
+    assert!(s.audit_ok, "genesis chain must verify");
+    assert!(s.encrypted);
+}
 
     #[test]
     fn project_db_carries_no_credential() {

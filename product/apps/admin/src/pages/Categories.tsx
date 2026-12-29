@@ -14,6 +14,7 @@ type Category = {
   handling_instructions: string | null;
   regulatory_references: string | null;
   is_active: number;
+   version: number;
   created_at: string;
 };
 
@@ -262,7 +263,7 @@ export default function Categories() {
     onClick={async () => {
       if (window.confirm(`Deactivate ${c.name}? It will be hidden from the list.`)) {
         await invoke("food_lab_deactivate_category", { id: c.id, version: c.version || 1 });
-        await loadCompanies();
+        await loadCategories();
       }
     }}
   >

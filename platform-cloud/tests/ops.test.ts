@@ -1,7 +1,29 @@
-﻿import { describe, expect, it, afterAll } from "vitest";
+﻿import { describe, expect, it, afterAll, beforeAll } from "vitest";
 import { createOpsApp } from "../src/ops-app.js";
 import { createApp } from "../src/app.js";
-import { pool } from "../src/db/index.js";
+import { pool, db } from "../src/db/index.js";
+import { staffAccounts } from '../src/packages/ops/schema.js'; 
+import { hashPassword } from '../src/packages/auth/password.js'; 
+
+beforeAll(async () => {
+  const passwordHash = await hashPassword("owner-dev-password");
+  
+  // ✅ mfaEnrolled MUST BE TRUE for the login route to accept it
+  await db.insert(staffAccounts).values({
+    id: "owner-bootstrap-test",
+    email: "owner@platform.local",
+    passwordHash: passwordHash,
+    role: "owner",
+    mfaEnrolled: true 
+  }).onConflictDoUpdate({
+    target: staffAccounts.email,
+    set: {
+      passwordHash: passwordHash,
+      role: "owner",
+      mfaEnrolled: true
+    }
+  });
+});
 
 const opsApp = await createOpsApp();
 const publicApp = await createApp();
@@ -15,13 +37,18 @@ describe("Owner Console /ops (ADR-013)", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ email: "owner@platform.local", password: "owner-dev-password" }),
     });
+    
+    const text = await res.text();
+    if (res.status !== 200) {
+      console.error("❌ Login failed:", text);
+    } else {
+      const data = JSON.parse(text);
+      expect(data.access_token).toBeDefined();
+    }
     expect(res.status).toBe(200);
-    const data = await res.json();
-    expect(data.access_token).toBeDefined();
   }, 30000);
 
   it("GET /ops/signups lists customer signups", async () => {
-    // Use a unique email to avoid conflicts with parallel tests
     const customerEmail = `customer-${crypto.randomUUID()}@test.com`;
     
     const signupRes = await publicApp.request("/v1/accounts", {
@@ -31,15 +58,20 @@ describe("Owner Console /ops (ADR-013)", () => {
     });
     expect(signupRes.status).toBe(201);
 
-    // Login as staff
     const loginRes = await opsApp.request("/ops/auth/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ email: "owner@platform.local", password: "owner-dev-password" }),
     });
-    const { access_token } = await loginRes.json();
+    
+    const loginText = await loginRes.text();
+    if (loginRes.status !== 200) {
+      console.error("❌ Staff login failed in signup test:", loginText);
+    }
+    expect(loginRes.status).toBe(200);
+    
+    const { access_token } = JSON.parse(loginText);
 
-    // Fetch signups
     const res = await opsApp.request("/ops/signups", {
       headers: { authorization: `Bearer ${access_token}` },
     });

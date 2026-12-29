@@ -25,28 +25,19 @@ ALTER TABLE mod_food_lab_standards ADD COLUMN detection_limit TEXT;
 ALTER TABLE mod_food_lab_standards ADD COLUMN reference_source TEXT;
 ALTER TABLE mod_food_lab_standards ADD COLUMN notes TEXT;
 
--- ============================================================
--- NEW TABLE: Laboratory Settings (one row per project)
--- Named differently from mod_food_lab_settings to avoid conflict
--- ============================================================
-CREATE TABLE IF NOT EXISTS mod_food_lab_lab_settings (
-    id TEXT PRIMARY KEY,
-    lab_name_fr TEXT NOT NULL DEFAULT '',
-    lab_name_ar TEXT NOT NULL DEFAULT '',
-    address_fr TEXT NOT NULL DEFAULT '',
-    address_ar TEXT NOT NULL DEFAULT '',
-    phone TEXT NOT NULL DEFAULT '',
-    email TEXT NOT NULL DEFAULT '',
-    website TEXT NOT NULL DEFAULT '',
-    accreditation_number TEXT NOT NULL DEFAULT '',
-    accreditation_body TEXT NOT NULL DEFAULT '',
-    logo_url TEXT NOT NULL DEFAULT '',
-    report_footer_fr TEXT NOT NULL DEFAULT '',
-    report_footer_ar TEXT NOT NULL DEFAULT '',
-    version INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
+-- Add bilingual and extra settings columns to the EXISTING settings table
+ALTER TABLE mod_food_lab_settings ADD COLUMN lab_name_fr TEXT NOT NULL DEFAULT '';
+ALTER TABLE mod_food_lab_settings ADD COLUMN lab_name_ar TEXT NOT NULL DEFAULT '';
+ALTER TABLE mod_food_lab_settings ADD COLUMN address_fr TEXT NOT NULL DEFAULT '';
+ALTER TABLE mod_food_lab_settings ADD COLUMN address_ar TEXT NOT NULL DEFAULT '';
+ALTER TABLE mod_food_lab_settings ADD COLUMN phone TEXT NOT NULL DEFAULT '';
+ALTER TABLE mod_food_lab_settings ADD COLUMN email TEXT NOT NULL DEFAULT '';
+ALTER TABLE mod_food_lab_settings ADD COLUMN website TEXT NOT NULL DEFAULT '';
+ALTER TABLE mod_food_lab_settings ADD COLUMN accreditation_number TEXT NOT NULL DEFAULT '';
+ALTER TABLE mod_food_lab_settings ADD COLUMN accreditation_body TEXT NOT NULL DEFAULT '';
+ALTER TABLE mod_food_lab_settings ADD COLUMN logo_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE mod_food_lab_settings ADD COLUMN report_footer_fr TEXT NOT NULL DEFAULT '';
+ALTER TABLE mod_food_lab_settings ADD COLUMN report_footer_ar TEXT NOT NULL DEFAULT '';
 
 -- ============================================================
 -- REPORTS: Add new columns to EXISTING mod_food_lab_reports table

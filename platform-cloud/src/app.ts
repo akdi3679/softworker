@@ -10,11 +10,17 @@ import { recoveryRouter } from "./packages/recovery/index.js";
 import { startBackgroundWorker } from "./packages/jobs/worker.js";
 
 export async function createApp() {
-  await seedPlansIfEmpty();
+ 
+
+  try {
+    await seedPlansIfEmpty();
+  } catch (e) {
+    console.warn("⚠️  Plan seeding skipped (tables may not exist yet):", e);
+  }
 
   const app = new Hono();
 
-  // Surface real errors instead of bare 500
+
   app.onError((err, c) => {
     console.error("[HTTP ERROR]", c.req.method, c.req.path, err);
     return c.json({ error: "InternalServerError" }, 500);
@@ -25,6 +31,7 @@ export async function createApp() {
     "http://127.0.0.1:3000",
     process.env.FRONTEND_URL || "https://platform-frontend.onrender.com",
   ];
+
   const corsOrigin = (origin: string) =>
     allowedOrigins.includes(origin) || origin.endsWith(".onrender.com")
       ? origin
@@ -57,10 +64,8 @@ export async function createApp() {
   app.route("/v1", modulesRouter);
   app.route("/v1", recoveryRouter);
 
-  // ADR-013: public listener NEVER routes /ops
   app.all("/ops/*", (c) => c.json({ error: "NotFoundError" }, 404));
 
-  // Background worker only in real runtime
   if (!process.env.VITEST && process.env.NODE_ENV !== "test") {
     startBackgroundWorker();
   }

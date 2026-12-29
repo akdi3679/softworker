@@ -59,23 +59,24 @@ billingRouter.post("/billing/checkout", requireAccount, async (c) => {
 
 // POST /v1/billing/webhook
 billingRouter.post("/billing/webhook", async (c) => {
-  const payload = await c.req.json().catch(() => null);
-  const signature = c.req.header("x-webhook-signature") || "";
+  const raw = await c.req.text(); // read ONCE — signature is over the raw bytes
+  const signature =
+    c.req.header("paddle-signature") || c.req.header("x-webhook-signature") || "";
 
-  if (!payload || !signature) {
+  if (!raw || !signature) {
     return c.json({ error: "ValidationError", detail: "payload and signature required" }, 400);
   }
 
-  const result = await paymentProvider.handleWebhook(payload, signature);
-
+  const result = await paymentProvider.handleWebhook(raw, signature);
   if (!result.success) {
     return c.json({ error: "WebhookError", detail: "webhook processing failed" }, 400);
   }
 
-  // Update subscription state based on webhook event
+  // NOTE: id-conflation (.where on internal id vs provider id) is rebuilt in 6d-8
+  // against provider_subscription_id + billing_events dedup. Inert with the stub.
   if (result.subscriptionId && result.status) {
     await db.update(subscriptions)
-      .set({ 
+      .set({
         state: result.status,
         providerSubscriptionId: result.subscriptionId,
         updatedAt: new Date(),

@@ -31,7 +31,6 @@ export default function QADashboard() {
   const [samples, setSamples] = useState<QASample[]>([]);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const [validatingId, setValidatingId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {

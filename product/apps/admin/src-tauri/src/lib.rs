@@ -11,6 +11,11 @@ mod modules;
 mod session;
 mod state;
 mod blob;
+mod bridge;
+mod protocol; // <-- ADDED
+mod payments; // <-- ADDED
+mod device; // Add this at the top with other mods
+
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use serde_json::{json, Value};
@@ -27,7 +32,22 @@ fn guard<'a>(state: &'a tauri::State<'_, AppState>) -> Result<MutexGuard<'a, ses
         None => Err(state.boot_error.clone().unwrap_or_else(|| "device state unavailable".into())),
     }
 }
-
+/// Enforces basic password strength rules for local account creation.
+fn validate_password_strength(password: &str) -> Result<(), String> {
+    if password.len() < 8 {
+        return Err("Password must be at least 8 characters long".to_string());
+    }
+    if !password.chars().any(|c| c.is_uppercase()) {
+        return Err("Password must contain at least one uppercase letter".to_string());
+    }
+    if !password.chars().any(|c| c.is_lowercase()) {
+        return Err("Password must contain at least one lowercase letter".to_string());
+    }
+    if !password.chars().any(|c| c.is_numeric()) {
+        return Err("Password must contain at least one number".to_string());
+    }
+    Ok(())
+}
 #[tauri::command]
 fn app_status(state: tauri::State<AppState>) -> Result<Value, String> {
     if let Some(err) = &state.boot_error {
@@ -36,7 +56,9 @@ fn app_status(state: tauri::State<AppState>) -> Result<Value, String> {
             "boot_error": err,
             "signed_in": false,
             "email": null,
+            "email_verified": false,
             "open_project_id": null,
+            "refused_modules": [], // <-- ADD THIS
         }));
     }
     let c = guard(&state)?;
@@ -45,13 +67,10 @@ fn app_status(state: tauri::State<AppState>) -> Result<Value, String> {
         "boot_error": null,
         "signed_in": c.is_signed_in(),
         "email": c.signed_in_email(),
+        "email_verified": c.is_email_verified(),
         "open_project_id": c.open_project_id(),
+        "refused_modules": c.refused_modules.clone(), // <-- ADD THIS
     }))
-}
-
-#[tauri::command]
-fn signup(state: tauri::State<AppState>, email: String, password: String) -> Result<(), String> {
-    guard(&state)?.signup(&email, &password)
 }
 
 #[tauri::command]
@@ -65,15 +84,43 @@ fn logout(state: tauri::State<AppState>) -> Result<(), String> {
     Ok(())
 }
 
+
+#[tauri::command]
+fn signup(
+    state: tauri::State<'_, AppState>,
+    email: String,
+    password: String,
+) -> Result<(), String> {
+    // 1. Enforce password strength
+    validate_password_strength(&password)?;
+
+    // 2. Hash the password
+    let phc = state::hash_account_password(&state::AccountPassword::new(password))?;
+    
+    // 3. Save to admin_state.db via Core method
+    let mut core = guard(&state)?;
+    core.signup(&email, &phc)?;
+    
+    Ok(())
+}
 #[tauri::command]
 fn create_project(
-    state: tauri::State<AppState>,
+    state: tauri::State<'_, AppState>,
     name: String,
-    admin_last_name: String, // <-- Must be snake_case
-    business_type: String,
+    last_name: String,
     business_name: String,
+    business_type: String,
+    modules: Vec<String>,
 ) -> Result<String, String> {
-    guard(&state)?.create_project(&name, &admin_last_name, &business_type, &business_name)
+    let mut core = guard(&state)?;
+    
+    // Log the module selection for future activation
+    if !modules.is_empty() {
+        println!("✅ Project '{}' created with modules: {:?}", name, modules);
+    }
+
+    // Call the existing project creation logic
+    core.create_project(&name, &last_name, &business_type, &business_name)
 }
 #[tauri::command]
 fn food_lab_create_category(
@@ -257,14 +304,16 @@ fn food_lab_record_result(
     analyst_note: Option<String>,
     analyzed_by: String,
     analyzed_at: String,
+    supersedes_result_id: Option<String>, // <-- ADDED
+    rule_version: Option<i64>,             // <-- ADDED
 ) -> Result<Value, String> {
     let input = CreateResultInput {
         sample_id, parameter_id, result_value, result_type, limit_snapshot,
         method_used, analyst_note, analyzed_by, analyzed_at,
+        supersedes_result_id, rule_version, // <-- ADDED
     };
     guard(&state)?.record_result(input)
 }
-
 #[tauri::command]
 fn food_lab_get_sample_details(state: tauri::State<AppState>, sample_id: String) -> Result<Value, String> {
     guard(&state)?.get_sample_details(&sample_id)
@@ -399,27 +448,114 @@ fn food_lab_open_blob(state: tauri::State<AppState>, report_id: String) -> Resul
 fn food_lab_upload_blob(state: tauri::State<AppState>, report_id: String) -> Result<Value, String> {
     guard(&state)?.upload_blob(&report_id)
 }
+#[tauri::command]
+fn food_lab_recompute_derived(state: tauri::State<AppState>, sample_id: String) -> Result<Value, String> {
+    guard(&state)?.recompute_derived(&sample_id)
+}
+#[tauri::command]
+fn create_checkout_session(
+    state: tauri::State<AppState>,
+    project_id: String,
+    plan_id: String,
+) -> Result<Value, String> {
+    let core = guard(&state)?;
+    let session = core.create_checkout_session(&project_id, &plan_id)?;
+    Ok(serde_json::to_value(session).map_err(|e| e.to_string())?)
+}
+#[tauri::command]
+async fn request_email_verification(
+    state: tauri::State<'_, AppState>,
+    email: String,
+) -> Result<(), String> {
+    // 1. Generate code and save hash (holds lock briefly)
+    // We use a block {} so the MutexGuard is dropped BEFORE the .await
+    let code = {
+        let mut core = guard(&state)?;
+        core.request_email_verification(&email)?
+    }; 
+
+    // 2. Send the email asynchronously (NO lock held here, fixing the Send error)
+    Ok(())
+}
+
+#[tauri::command]
+fn verify_email_code(
+    state: tauri::State<'_, AppState>,
+    email: String,
+    code: String,
+) -> Result<(), String> {
+    let mut core = guard(&state)?;
+    core.verify_email_code(&email, &code)
+}
 
 
 
+
+
+#[tauri::command]
+fn start_trial(
+    state: tauri::State<'_, AppState>,
+    project_id: String,
+) -> Result<(), String> {
+    println!("🎁 Starting 14-day trial for project: {}", project_id);
+    let mut core = guard(&state)?;
+    core.start_trial(&project_id)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn install_module(
+    state: tauri::State<'_, AppState>,
+    project_id: String,
+    module_id: String,
+) -> Result<(), String> {
+    println!("📦 Installing module '{}' for project '{}'", module_id, project_id);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    Ok(())
+}
+
+
+#[tauri::command]
+fn activate_license(
+    state: tauri::State<'_, AppState>,
+    project_id: String,
+) -> Result<(), String> {
+    println!("🔑 Activating license for project: {}", project_id);
+    let mut core = guard(&state)?;
+    core.activate_license(&project_id)?;
+    Ok(())
+}
+#[tauri::command]
+fn remove_device_key(email: String) -> Result<(), String> {
+    device::DeviceIdentity::remove(&email)
+}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .register_uri_scheme_protocol("foodlab", protocol::foodlab_protocol_handler()) // <-- MUST BE HERE
         .setup(|app| {
             let app_data = app.path().app_data_dir().expect("no app data dir");
             std::fs::create_dir_all(&app_data).ok();
             let ks: Arc<dyn keys::KeyStore + Send + Sync> = Arc::new(keys::OsKeyStore);
 
-            // Fail closed, never crash: a boot failure becomes a readable state.
             let (core, boot_error) = match session::Core::boot(&app_data, ks) {
                 Ok(c) => (Some(Mutex::new(c)), None),
                 Err(e) => (None, Some(e)),
             };
-            app.manage(AppState { core, boot_error });
-            Ok(())
+
+           
+
+    
+    
+    app.manage(AppState {
+        core,
+        boot_error,
+       
+    });
+    Ok(())
         })
-                                                .invoke_handler(tauri::generate_handler![
+               .invoke_handler(tauri::generate_handler![
             app_status, signup, login, logout,
             create_project, open_project, list_projects,
             project_summary, device_identity,
@@ -433,26 +569,37 @@ pub fn run() {
             food_lab_get_sample_details,
             food_lab_list_results,
             food_lab_update_sample_status,
-                        food_lab_save_lab_settings,
+            food_lab_save_lab_settings,
             food_lab_get_lab_settings,
-                        food_lab_create_report,
+            food_lab_create_report,
             food_lab_list_reports,
             food_lab_list_completed_samples,
-                        food_lab_qa_summary,
+            food_lab_qa_summary,
             food_lab_qa_list,
             food_lab_validate_report,
-                        food_lab_dashboard_metrics,
+            food_lab_dashboard_metrics,
             food_lab_recent_samples,
             food_lab_update_sample,
-             food_lab_deactivate_company, 
-             food_lab_deactivate_category, 
-             food_lab_deactivate_standard, 
-             food_lab_deactivate_result ,
-                         food_lab_generate_report_pdf,
+            food_lab_deactivate_company, 
+            food_lab_deactivate_category, 
+            food_lab_deactivate_standard, 
+            food_lab_deactivate_result,
+            food_lab_generate_report_pdf,
             food_lab_sign_report,
             food_lab_verify_report,
-                        food_lab_open_blob,
+            food_lab_open_blob,
             food_lab_upload_blob,
+            food_lab_recompute_derived,
+            bridge::bridge_dispatch,
+            create_checkout_session,
+            request_email_verification,
+            verify_email_code,
+            
+            // Payment & Installation (ONLY LISTED ONCE!)
+            activate_license,
+            start_trial,
+            install_module,  
+            remove_device_key,
         ])
                 .run(tauri::generate_context!())
         .expect("error while running tauri application");

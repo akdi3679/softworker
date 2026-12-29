@@ -9,12 +9,12 @@ CREATE TABLE IF NOT EXISTS schema_version (
   PRIMARY KEY (scope, version)
 );
 
-CREATE TABLE local_accounts (
-  email         TEXT PRIMARY KEY,
-  password_hash TEXT NOT NULL,
-  cloud_user_id TEXT,
-  created_at    TEXT NOT NULL,
-  updated_at    TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS local_accounts (
+    email TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    email_verified INTEGER NOT NULL DEFAULT 0, 
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE device_keys (

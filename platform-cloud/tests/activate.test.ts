@@ -13,34 +13,72 @@ const PW = "correct-horse-battery";
 
 async function setupProject() {
   const email = `t-${crypto.randomUUID()}@lab.test`;
-  const created = await app.request("/v1/accounts", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email, password: PW }),
-  }).then((r) => r.json());
+  const PW = "correct-horse-battery";
 
-  await app.request("/v1/accounts/mfa/enroll", {
-    method: "POST", headers: { "content-type": "application/json" },
+  // 1. Create Account
+  const createRes = await app.request("/v1/accounts", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password: PW }),
+  });
+  
+  if (!createRes.ok) {
+    throw new Error(`❌ Account creation failed: ${await createRes.text()}`);
+  }
+  const created = await createRes.json();
+
+  // 2. Enroll MFA
+  const mfaRes = await app.request("/v1/accounts/mfa/enroll", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
     body: JSON.stringify({ account_id: created.account_id }),
   });
 
-  // Generate valid TOTP code
+  if (!mfaRes.ok) {
+    throw new Error(`❌ MFA enrollment failed: ${await mfaRes.text()}`);
+  }
+
+  // 3. Fetch TOTP secret from DB
   const [totpRow] = await db.select().from(totpSecrets).where(eq(totpSecrets.accountId, created.account_id));
+  if (!totpRow) {
+    throw new Error(`❌ TOTP secret not found in DB for account ${created.account_id}`);
+  }
+
+  // 4. Generate valid TOTP code
+  const otpauth = await import("otpauth");
   const totp = new otpauth.TOTP({ secret: totpRow.secret });
   const totp_code = totp.generate();
 
-  const session = await app.request("/v1/accounts/sessions", {
-    method: "POST", headers: { "content-type": "application/json" },
+  // 5. Create Session (Login)
+  const sessionRes = await app.request("/v1/accounts/sessions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
     body: JSON.stringify({ email, password: PW, totp_code }),
-  }).then((r) => r.json());
+  });
 
-  const headers = { "content-type": "application/json", "authorization": `Bearer ${session.access_token}` };
+  if (!sessionRes.ok) {
+    throw new Error(`❌ Session creation failed: ${await sessionRes.text()}`);
+  }
+  const session = await sessionRes.json();
+
+  const headers = { 
+    "content-type": "application/json", 
+    "authorization": `Bearer ${session.access_token}` 
+  };
   
+  // 6. Create Project
   const projRes = await app.request("/v1/projects", {
-    method: "POST", headers,
+    method: "POST", 
+    headers,
     body: JSON.stringify({ name: "Lab One", business_type: "food_lab", admin_contact: email }),
   });
+
+  if (!projRes.ok) {
+    throw new Error(`❌ Project creation failed: ${await projRes.text()}`);
+  }
   const project = await projRes.json();
-  return { projectId: project.project_id, headers };
+  
+  return { projectId: project.project_id, headers, email, PW };
 }
 
 afterAll(async () => { await pool.end(); });

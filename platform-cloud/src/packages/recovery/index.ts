@@ -7,7 +7,7 @@ import { requireAccount } from "../auth/index.js";
 import { findOwnedProject } from "../projects/index.js";
 
 export const recoveryRouter = new Hono();
-
+export {recoveryCases} from "./schema.js";
 // Stub email sender (ADR-010: alert EVERY contact)
 async function sendRecoveryAlerts(projectId: string, contacts: string[], caseId: string) {
   for (const contact of contacts) {
