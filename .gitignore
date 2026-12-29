@@ -1,0 +1,17 @@
+# === Truly huge folders (must exclude) ===
+node_modules/
+**/node_modules/
+target/
+**/target/
+
+# === Secrets (NEVER push) ===
+.env
+.env.*
+*.pem
+*.key
+
+# === Nested git backups from earlier rename ===
+**/.git.bak/
+
+# Nested gitignore backups
+**/.gitignore.bak
